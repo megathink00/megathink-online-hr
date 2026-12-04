@@ -1,17 +1,27 @@
 <!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Megathink Online HR</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Megathink Online HR — 計糧核對及出糧單系統</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body class="min-h-screen flex flex-col">
 <!-- ============================================================
      Megathink Online HR — 獨立版前端（靜態網站）
-     全部數據經 Apps Script 後端（APPS_SCRIPT_URL）攞，唔可以直接讀 Drive。
+     介面設計參考 Gemini 單頁版；全部數據經 Apps Script 後端
+     （window.MEGATHINK_CONFIG.APPS_SCRIPT_URL）攞，唔可以直接讀 Drive。
      呢個檔案入面冇任何密鑰、密碼、雜湊、老師個人資料。
      設定：部署嗰陣將 config.example.js 複製做 config.js 再填真實值。
+     計數規則：每科小計四捨五入至小數一位；糧單／年度總數四捨五入至整數。
+     糧單只列課程名／節數／該科總額／總報酬（唔列學費／手續費／分成）。
+     稅表係 IR56M。全年總數只計 ONLINE＋CG＋DRAWING。
      ============================================================ -->
 
 <!-- ============ 登入頁（未登入只見到呢頁，冇任何老師名／金額／糧單） ============ -->
@@ -45,31 +55,110 @@
 </main>
 
 <!-- ============ App 主介面（登入後先顯示） ============ -->
-<div id="app-shell" hidden>
-  <header class="app-header">
-    <img class="logo small" src="logo.png" alt="MEGA THINK" width="96" height="73">
-    <div class="app-title">
-      <strong>Megathink Online HR</strong>
-      <span class="sub">Think.Math Group Limited</span>
+<div id="app-shell" hidden class="flex flex-col flex-1 min-h-screen">
+
+  <!-- Top Navbar -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 no-print">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <img src="logo.png" alt="MEGA THINK" class="w-10 h-10 rounded-xl object-contain bg-white shadow-sm border border-slate-200">
+        <div>
+          <h1 class="text-base sm:text-lg font-bold text-slate-900 leading-tight">Mega Think 計糧核對及出糧單系統</h1>
+          <p class="text-xs text-slate-500">Think.Math Group Limited · 網上＋實體合併糧單 · 年度薪金總表 &amp; IR56M · Drive 自動化</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 flex-wrap">
+        <span id="user-line" class="text-xs font-medium text-slate-600"></span>
+        <span id="role-badge" class="badge"></span>
+        <input id="payPeriodInput" type="month" class="px-2.5 py-1.5 text-xs sm:text-sm border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500" title="月份（預設去最近有數據嘅月份）">
+        <button id="btnExportAuditTop" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition">
+          <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+          <span>匯出可修改 Excel + AUDIT</span>
+        </button>
+        <button id="logout-btn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition">登出</button>
+      </div>
     </div>
-    <div class="user-box">
-      <span id="user-line"></span>
-      <span id="role-badge" class="badge"></span>
-      <button id="logout-btn" type="button" class="linkbtn">登出</button>
+
+    <!-- Navigation Tabs -->
+    <div id="main-nav" class="max-w-7xl mx-auto px-4 sm:px-6 pb-2.5 flex items-center gap-1.5 overflow-x-auto">
+      <button type="button" data-tab="dashboard" class="tab-btn active px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="layout-dashboard" class="w-4 h-4"></i> 總覽與匯入
+      </button>
+      <button type="button" data-tab="audit" data-role="HR" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="shield-check" class="w-4 h-4"></i> 自動核對中心
+        <span id="auditBadge" class="ml-1 px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-rose-100 text-rose-700">0</span>
+      </button>
+      <button type="button" data-tab="tutors" data-role="HR" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="users" class="w-4 h-4"></i> 導師合約與分成
+      </button>
+      <button type="button" data-tab="payslips" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="receipt" class="w-4 h-4"></i> 中文糧單預覽與列印
+      </button>
+      <button type="button" data-tab="annual" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="table-2" class="w-4 h-4"></i> 年度薪金總表 &amp; IR56M
+      </button>
+      <button type="button" data-tab="automation" data-role="HR" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="cloud-upload" class="w-4 h-4"></i> Google Drive &amp; Muse 自動化
+      </button>
+      <button type="button" data-tab="cg" data-role="HR" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="calculator" class="w-4 h-4"></i> CG &amp; DRAWING
+      </button>
+      <button type="button" data-tab="contracts" data-role="HR" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="file-text" class="w-4 h-4"></i> 出合約
+      </button>
+      <button type="button" data-tab="courses" data-role="HR" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="book-open" class="w-4 h-4"></i> 其他課程
+      </button>
+      <button type="button" data-tab="settings" data-role="HR" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center gap-1.5 transition">
+        <i data-lucide="settings" class="w-4 h-4"></i> 設定
+      </button>
     </div>
   </header>
 
-  <nav id="main-nav" class="nav" aria-label="主選單"></nav>
-
-  <main id="view" class="view"></main>
-
-  <footer class="app-footer">
-    <span>數據來源：Apps Script 後端 ＋ megathink00 Drive「AI 糧單& APP」／standalone-db／。正式計數以後端為準。</span>
-  </footer>
+  <!-- Main Content -->
+  <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 flex-1 no-print">
+    <section id="tab-dashboard" class="space-y-6"></section>
+    <section id="tab-audit" class="hidden space-y-6"></section>
+    <section id="tab-tutors" class="hidden space-y-6"></section>
+    <section id="tab-payslips" class="hidden space-y-6"></section>
+    <section id="tab-annual" class="hidden space-y-6"></section>
+    <section id="tab-automation" class="hidden space-y-6"></section>
+    <section id="tab-cg" class="hidden space-y-6"></section>
+    <section id="tab-contracts" class="hidden space-y-6"></section>
+    <section id="tab-courses" class="hidden space-y-6"></section>
+    <section id="tab-settings" class="hidden space-y-6"></section>
+  </main>
 </div>
 
 <!-- 列印區：糧單／合約列印嗰陣先填內容，平時隱藏 -->
-<div id="print-area" hidden></div>
+<div id="print-area" class="hidden print:block"></div>
+
+<!-- 新增／編輯規則 Modal（導師合約與分成頁用） -->
+<div id="tutorModal" class="fixed inset-0 z-50 hidden bg-slate-900/50 flex items-center justify-center p-4">
+  <div class="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+    <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+      <h3 id="modalTitle" class="text-base font-bold text-slate-900">新增分成規則</h3>
+      <button id="btnCloseModal" type="button" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+        <i data-lucide="x" class="w-5 h-5"></i>
+      </button>
+    </div>
+    <div id="modalBody" class="p-5 overflow-y-auto space-y-4 text-sm"></div>
+    <div class="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+      <span class="text-xs text-slate-500">規則即刻經後端寫入 split-rules.json，下個月上傳報表會自動用新規則計。</span>
+      <div class="flex items-center gap-2 ml-auto">
+        <button id="btnCancelModal" type="button" class="px-4 py-2 text-sm text-slate-600 hover:bg-slate-200 rounded-xl font-medium">取消</button>
+        <button id="btnSaveRule" type="button" class="px-4 py-2 text-sm bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium shadow-sm">寫入規則檔</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Toast Notification -->
+<div id="toast" class="fixed bottom-5 right-5 z-50 hidden px-4 py-3 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg flex items-center gap-2">
+  <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+  <span id="toastMsg">已完成</span>
+</div>
 
 <!-- SheetJS（試算表解析用，CDN）。如果載入唔到，上傳頁會改用 CSV 上傳。 -->
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>

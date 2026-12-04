@@ -1,7 +1,8 @@
 // ============================================================================
 // Megathink Online HR — 前端（獨立版，靜態網站）
 // ============================================================================
-// 全部數據經 Apps Script 後端（window.MEGATHINK_CONFIG.APPS_SCRIPT_URL）攞，
+// 介面設計參考 Gemini 單頁版（Tailwind＋Lucide＋Chart.js）；全部數據經
+// Apps Script 後端（window.MEGATHINK_CONFIG.APPS_SCRIPT_URL）攞，
 // 唔可以直接讀 Drive。正式計數以後端為準；app/payroll.js 只做前端預覽。
 //
 // 安全守則（寫死喺呢度，唔可以繞過）：
@@ -14,10 +15,13 @@
 //     絕對唔可以出現喺糧單頁（HR 計數明細頁先可以睇，董事唔可以睇）。
 //   - 角色隱藏喺前端做，後端亦會拒絕；前端唔可以漏。
 //   - 後端未部署／未設定嗰陣，登入掣唔可以撳，唔可以假裝登入到。
+//   - 計數規則：每科小計四捨五入至小數一位；糧單／年度總數四捨五入至整數。
+//     唔可以逐科先取整再相加。稅表係 IR56M。
+//     全年總數只計 ONLINE＋CG＋DRAWING，實體唔計。
 // ============================================================================
 'use strict';
 
-/* global XLSX */
+/* global XLSX, Chart, lucide */
 
 (function () {
 
@@ -28,6 +32,7 @@ var cfg = window.MEGATHINK_CONFIG || {};
 var APPS_SCRIPT_URL = cfg.APPS_SCRIPT_URL || '';
 var OAUTH_CLIENT_ID = cfg.OAUTH_CLIENT_ID || '';
 var DRIVE_FOLDER_ID = cfg.DRIVE_FOLDER_ID || '1obVQeayqGcehZLrSW7-qnnztw_436esH';
+var DRIVE_FOLDER_URL = cfg.DRIVE_FOLDER_URL || 'https://drive.google.com/drive/folders/1obVQeayqGcehZLrSW7-qnnztw_436esH';
 var SCHOOL = cfg.SCHOOL || 'Think.Math Group Limited';
 var SCHOOL_PHONE = cfg.SCHOOL_PHONE || '31089955';
 
@@ -103,6 +108,23 @@ function lineSubtotal(line) {
   if (line.subtotal1 != null) return line.subtotal1;
   return null;
 }
+function showToast(msg) {
+  var el = $('toast');
+  if (!el) return;
+  $('toastMsg').textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(function () { el.classList.add('hidden'); }, 2800);
+}
+function refreshIcons() {
+  if (window.lucide && window.lucide.createIcons) {
+    try { window.lucide.createIcons(); } catch (e) {}
+  }
+}
+
+// 課稅年度月份次序（4 月至 3 月）。
+var MONTH_KEYS = ['2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09',
+  '2026-10', '2026-11', '2026-12', '2027-01', '2027-02', '2027-03'];
 
 // ---------------------------------------------------------------------------
 // §2. API 客戶端 — 唯一同後端溝通嘅地方
@@ -231,7 +253,7 @@ function onGoogleCredential(resp) {
 function googleSignOut() {
   session.googleEmail = '';
   $('google-email-line').hidden = true;
-  setStatus('google-status', '狀態：已登出 Google。請重新用 Google 帳號登入。');
+  setStatus('google-status', '狀態：已登入 Google。');
   $('username').disabled = true;
   $('password').disabled = true;
   $('app-signin').disabled = true;
@@ -299,29 +321,81 @@ function logout() {
   setStatus('app-status', '狀態：請先完成第一重 Google 登入。');
   $('app-shell').hidden = true;
   $('view-login').hidden = false;
+  monthCache = { month: '', data: null };
+  state.monthData = null;
   if (window.google && window.google.accounts) {
     try { window.google.accounts.id.disableAutoSelect(); } catch (e) {}
   }
 }
 
 // ---------------------------------------------------------------------------
-// §4. 選單同角色守則
+// §4. 狀態、分頁、角色守則
 // ---------------------------------------------------------------------------
-// 董事只可以睇：每月總覽、糧單、年度薪金總表 & IR56M。
+// 董事只可以睇：每月總覽（總覽與匯入）、糧單、年度薪金總表 & IR56M。
 // HR 睇晒。前端按角色隱藏；後端亦會拒絕 HR 專用 action。
 var NAV = [
-  { id: 'month', label: '每月總覽', roles: ['HR', 'director'] },
-  { id: 'payslips', label: '糧單', roles: ['HR', 'director'] },
-  { id: 'cg', label: 'CG & DRAWING', roles: ['HR'] },
-  { id: 'upload', label: '上傳上堂記錄', roles: ['HR'] },
-  { id: 'annual', label: '年度薪金總表 & IR56M', roles: ['HR', 'director'] },
-  { id: 'teachers', label: '全部老師資料', roles: ['HR'] },
-  { id: 'contracts', label: '出合約', roles: ['HR'] },
-  { id: 'courses', label: '其他課程', roles: ['HR'] },
-  { id: 'settings', label: '設定', roles: ['HR'] }
+  { id: 'dashboard', roles: ['HR', 'director'] },
+  { id: 'audit', roles: ['HR'] },
+  { id: 'tutors', roles: ['HR'] },
+  { id: 'payslips', roles: ['HR', 'director'] },
+  { id: 'annual', roles: ['HR', 'director'] },
+  { id: 'automation', roles: ['HR'] },
+  { id: 'cg', roles: ['HR'] },
+  { id: 'contracts', roles: ['HR'] },
+  { id: 'courses', roles: ['HR'] },
+  { id: 'settings', roles: ['HR'] }
 ];
 
-var currentView = 'month';
+var state = {
+  activeTab: 'dashboard',
+  payPeriod: '',        // 而家揀緊嘅月份（YYYY-MM）
+  defaultMonth: '',     // 最近有數據嘅月份（登入嗰陣探測）
+  monthData: null,      // 最後一次 getMonth 結果
+  monthMonth: '',
+  annualData: null,
+  teachersData: null,
+  cgData: null,
+  changeLog: null,
+  selectedPayslipTutor: '',
+  auditFilter: 'all',
+  ledgerTutorFilter: 'ALL'
+};
+
+var monthCache = { month: '', data: null };
+var payslipCache = { month: '', teacher: '', data: null };
+var teachersCache = null;
+// Sanko 固定堂費即時值（由老師記錄 fixedLessonRate 讀，預設 $300；
+// 出合約頁生成合約嗰陣用呢個數，唔寫死 $300。老師詳細頁改完費率會同步更新呢度。）
+var sankoRateLive = 300;
+var payrollChartInstance = null;
+
+function canView(viewId) {
+  for (var i = 0; i < NAV.length; i++) {
+    if (NAV[i].id === viewId) return NAV[i].roles.indexOf(session.role) !== -1;
+  }
+  return false;
+}
+
+// 探測最近有數據嘅月份：由今個月開始，向前試最多 8 個月，
+// 第一個 getMonth 成功嘅就係預設月份（唔係今日月份——12 月未有數據）。
+function probeMonths() {
+  var months = [];
+  var d = new Date();
+  for (var i = 0; i < 8; i++) {
+    var y = d.getFullYear(), m = d.getMonth() + 1 - i;
+    while (m <= 0) { m += 12; y -= 1; }
+    months.push(y + '-' + String(m).padStart(2, '0'));
+  }
+  var chain = Promise.resolve(null);
+  months.forEach(function (m) {
+    chain = chain.then(function (found) {
+      if (found) return found;
+      return api('getMonth', { month: m }).then(function () { return m; })
+        .catch(function () { return null; });
+    });
+  });
+  return chain.then(function (found) { return found || todayMonth(); });
+}
 
 function enterApp() {
   $('view-login').hidden = true;
@@ -330,201 +404,375 @@ function enterApp() {
   var badge = $('role-badge');
   badge.textContent = session.role === 'HR' ? 'HR' : '董事';
   badge.className = 'badge ' + (session.role === 'HR' ? 'hr' : 'director');
-  renderNav();
-  showView('month');
-}
-
-function renderNav() {
-  var nav = $('main-nav');
-  nav.innerHTML = '';
-  NAV.forEach(function (item) {
-    if (item.roles.indexOf(session.role) === -1) return; // 角色唔啱，唔顯示
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'nav-btn' + (currentView === item.id ? ' active' : '');
-    b.textContent = item.label;
-    b.addEventListener('click', function () { showView(item.id); });
-    nav.appendChild(b);
+  // 董事隱藏 HR 專用分頁（後端亦會拒絕）。
+  document.querySelectorAll('#main-nav [data-role="HR"]').forEach(function (b) {
+    b.style.display = session.role === 'HR' ? '' : 'none';
+  });
+  refreshIcons();
+  // 預設月份去最近有數據嘅月份，唔係今日月份。
+  probeMonths().then(function (m) {
+    state.defaultMonth = m;
+    state.payPeriod = m;
+    $('payPeriodInput').value = m;
+    switchTab('dashboard');
   });
 }
 
-// 守衛：唔啱角色就唔渲染嗰頁（就算直接呼叫 showView 都一樣）。
-function canView(viewId) {
-  for (var i = 0; i < NAV.length; i++) {
-    if (NAV[i].id === viewId) return NAV[i].roles.indexOf(session.role) !== -1;
-  }
-  return false;
-}
-
-function showView(viewId) {
-  if (!canView(viewId)) {
-    renderView('denied');
-    return;
-  }
-  currentView = viewId;
-  renderNav();
-  renderView(viewId);
-}
-
-function viewEl(html) {
-  var v = $('view');
-  v.innerHTML = html;
-  return v;
-}
-function viewError(msg) {
-  return '<div class="alert error"><strong>出錯：</strong>' + esc(msg) + '</div>';
-}
-function viewLoading(text) {
-  return '<p class="status">' + esc(text || '載入緊…') + '</p>';
-}
-
-// ---------------------------------------------------------------------------
-// §5. 頁面路由
-// ---------------------------------------------------------------------------
-function renderView(viewId) {
-  if (viewId === 'denied') {
-    viewEl('<h2>冇權限</h2>' + viewError('呢頁只限 HR 使用。董事只可以睇每月總覽、糧單、年度薪金總表 & IR56M。'));
-    return;
-  }
+function switchTab(tabName) {
+  if (!canView(tabName)) tabName = 'dashboard';
+  state.activeTab = tabName;
+  document.querySelectorAll('section[id^="tab-"]').forEach(function (sec) { sec.classList.add('hidden'); });
+  var target = $('tab-' + tabName);
+  if (target) target.classList.remove('hidden');
+  document.querySelectorAll('.tab-btn').forEach(function (b) {
+    b.classList.toggle('active', b.getAttribute('data-tab') === tabName);
+  });
   var fn = {
-    month: renderMonth,
+    dashboard: renderDashboard,
+    audit: renderAudit,
+    tutors: renderTutors,
     payslips: renderPayslips,
-    cg: renderCg,
-    upload: renderUpload,
     annual: renderAnnual,
-    teachers: renderTeachers,
+    automation: renderAutomation,
+    cg: renderCg,
     contracts: renderContracts,
     courses: renderCourses,
     settings: renderSettings
-  }[viewId];
+  }[tabName];
   if (fn) fn();
+  refreshIcons();
 }
 
-// 月份選擇器（預設今個月）。每次轉月份就重新攞數據。
-function monthPickerHtml(current) {
-  return '<label class="month-picker">月份 <input type="month" id="month-input" value="' +
-    esc(current || todayMonth()) + '"></label> ' +
-    '<button type="button" id="month-load" class="btn">載入</button> ' +
-    '<span class="status" id="month-hint"></span>';
+// 舊 code 叫 showView；新版即係 switchTab。
+function showView(viewId) { switchTab(viewId); }
+
+function tabEl(name) { return $('tab-' + name); }
+// 將 HTML 寫入而家開緊嘅分頁（兼容舊 render 函數嘅寫法）。
+function viewEl(html) {
+  var s = tabEl(state.activeTab);
+  if (s) s.innerHTML = html;
+  return s;
+}
+function viewError(msg) {
+  return '<div class="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-3 text-sm"><strong>出錯：</strong>' + esc(msg) + '</div>';
+}
+function viewLoading(text) {
+  return '<p class="text-sm text-slate-500">' + esc(text || '載入緊…') + '</p>';
 }
 
 // ---------------------------------------------------------------------------
-// §6. 每月總覽 — getMonth ＋ calcMonth ＋ lockMonth／unlockMonth
+// §5. 共用：攞月份數據（有 cache）＋核對徽章
 // ---------------------------------------------------------------------------
-var monthCache = { month: '', data: null };
-
-function renderMonth() {
-  var v = viewEl(
-    '<h2>每月總覽</h2>' +
-    '<p class="note">每月開新月份，唔覆蓋舊月。支薪期：嗰個月 1 號至月尾；出糧日：下個月 7 號。</p>' +
-    monthPickerHtml(monthCache.month || todayMonth()) +
-    '<div id="month-body">' + viewLoading() + '</div>'
-  );
-  var loadBtn = $('month-load');
-  function load() {
-    var m = $('month-input').value;
-    if (!isValidMonth(m)) { $('month-body').innerHTML = viewError('月份格式唔啱。'); return; }
-    loadMonth(m);
+function loadMonthData(month, force) {
+  if (!force && monthCache.month === month && monthCache.data) {
+    return Promise.resolve(monthCache.data);
   }
-  loadBtn.addEventListener('click', load);
-  $('month-input').addEventListener('change', load);
-  load();
+  return api('getMonth', { month: month }).then(function (data) {
+    monthCache = { month: month, data: data };
+    state.monthData = data;
+    state.monthMonth = month;
+    updateAuditBadge(data);
+    return data;
+  });
 }
 
-function loadMonth(month) {
-  var body = $('month-body');
-  if (!body) return;
-  body.innerHTML = viewLoading('載入 ' + monthLabel(month) + '…');
-  api('getMonth', { month: month }).then(function (data) {
-    monthCache = { month: month, data: data };
-    renderMonthBody(data);
+function updateAuditBadge(data) {
+  var b = $('auditBadge');
+  if (!b) return;
+  var red = (data && data.redCount) || 0;
+  var yellow = (data && data.yellowCount) || 0;
+  var n = red + yellow;
+  b.textContent = n;
+  b.className = 'ml-1 px-1.5 py-0.5 text-[11px] font-bold rounded-full ' +
+    (red > 0 ? 'bg-rose-100 text-rose-700' : (n > 0 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'));
+}
+
+// ---------------------------------------------------------------------------
+// §6. 總覽與匯入（Dashboard）— getMonth ＋ 上傳 ＋ calcMonth ＋ 鎖定
+// ---------------------------------------------------------------------------
+// 由月檔行推斷計薪模式標籤（只用嚟顯示，唔影響計數）。
+function lineModeLabel(l) {
+  if (!l) return '—';
+  var k = l.kind || '';
+  if (k === 'sanko-fixed' || k === 'sanko-fixed-300') return 'Sanko 固定 $' + fmt(l.fixedRate != null ? l.fixedRate : 300) + '／堂';
+  if (k === 'fixed-amount') return '固定每堂';
+  if (k === 'hourly') return '時薪';
+  if (k === 'progressive') return '數學累進';
+  if (k === 'fixed-split') return '固定分成';
+  if (k === 'missing-rule') return '搵唔到規則';
+  if (k.indexOf('inperson') === 0) return '實體班';
+  if (l.hours) return '實體班';
+  return k || '—';
+}
+function tutorLessons(t) {
+  var n = 0;
+  (t.lines || []).forEach(function (l) { n += (l.lessons || 0); });
+  return n;
+}
+function tutorSubtotal1dp(t) {
+  var s = 0;
+  (t.lines || []).forEach(function (l) {
+    var v = lineSubtotal(l);
+    if (v != null) s += v;
+  });
+  return Math.round(s * 10) / 10;
+}
+function tutorHasRed(t) {
+  return (t.lines || []).some(function (l) { return l.kind === 'missing-rule'; });
+}
+function tutorModes(t) {
+  var seen = {};
+  var out = [];
+  (t.lines || []).forEach(function (l) {
+    var m = lineModeLabel(l);
+    if (!seen[m]) { seen[m] = true; out.push(m); }
+  });
+  return out;
+}
+
+function renderDashboard() {
+  var sec = tabEl('dashboard');
+  if (!sec) return;
+  var month = state.payPeriod || todayMonth();
+  sec.innerHTML = viewLoading('載入 ' + monthLabel(month) + '…');
+  loadMonthData(month).then(function (data) {
+    renderDashboardBody(data);
   }).catch(function (e) {
-    monthCache = { month: month, data: null };
     if (e.code === 'month-not-found') {
-      body.innerHTML =
-        '<div class="alert warn"><strong>' + esc(monthLabel(month)) + ' 未有課堂紀錄。</strong>' +
-        '<p>請先去「上傳上堂記錄」上傳 TP 匯出／EnrollmentDetail_Report。</p></div>';
+      var def = state.defaultMonth || '';
+      sec.innerHTML =
+        '<div class="bg-amber-50 border border-amber-200 rounded-2xl p-5 shadow-sm">' +
+        '<h2 class="text-base font-bold text-amber-900">' + esc(monthLabel(month)) + ' 未有課堂紀錄。</h2>' +
+        '<p class="text-sm text-amber-800 mt-1">呢個月未上傳過上堂記錄。請用上面嘅上傳欄上傳 TP 匯出／EnrollmentDetail_Report，或者轉去有數據嘅月份。</p>' +
+        (def && def !== month
+          ? '<p class="mt-3"><button type="button" id="goto-default-month" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl">去最近有數據嘅月份（' + esc(monthLabel(def)) + '）</button></p>'
+          : '') +
+        '</div>';
+      renderDashboardUploadBar();
+      var gb = $('goto-default-month');
+      if (gb) gb.addEventListener('click', function () {
+        state.payPeriod = state.defaultMonth;
+        $('payPeriodInput').value = state.defaultMonth;
+        switchTab('dashboard');
+      });
+      refreshIcons();
     } else {
-      body.innerHTML = viewError(e.message);
+      sec.innerHTML = viewError(e.message);
     }
   });
 }
 
-function renderMonthBody(data) {
-  var body = $('month-body');
-  if (!body) return;
+// 上傳欄（只限 HR）：TP／Enrollment／CG 三種來源，先預覽，核對好先提交。
+// 解析＋提交邏輯喺 §15（parseUploadFile／renderUploadPreview／submitUpload）。
+function renderDashboardUploadBar() {
+  var sec = tabEl('dashboard');
+  if (!sec || session.role !== 'HR') return;
+  var bar = document.createElement('div');
+  bar.id = 'upload-bar';
+  bar.innerHTML =
+    '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">' +
+    '<div>' +
+    '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2">' +
+    '<i data-lucide="upload-cloud" class="w-5 h-5 text-indigo-600"></i> 每月上傳上堂記錄</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">每月開新月份，唔覆蓋上個月。同一位導師同時教網上及實體班會自動合併入同一張中文糧單。先預覽，核對好先提交。後端會逐行驗證：日期唔啱月份即成批停；課程／導師唔夾成批停；搵唔到分成規則成批停。</p>' +
+    '</div>' +
+    '<div class="flex flex-wrap items-center gap-2">' +
+    '<select id="upload-source" class="px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white">' +
+    '<option value="tp">TP 匯出（網上課程）</option>' +
+    '<option value="enrollment">EnrollmentDetail_Report（實體／其他）</option>' +
+    '<option value="cg">CG／DRAWING EnrollmentDetail_Report</option>' +
+    '</select> ' +
+    '<span id="cg-project-wrap" hidden><select id="cg-project" class="px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white">' +
+    '<option value="CG">CG（60%）</option><option value="DRAWING">DRAWING — Jenny Yeung（65%）</option>' +
+    '</select></span> ' +
+    '<label for="upload-file" class="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-medium rounded-xl shadow-sm transition">' +
+    '<i data-lucide="file-up" class="w-4 h-4"></i> 上載報表 (.xlsx/.xls/.csv)</label>' +
+    '<input id="upload-file" type="file" accept=".xlsx,.xls,.csv" class="hidden">' +
+    '</div></div>' +
+    '<div id="upload-file-status" class="mt-3 text-xs text-slate-500">未揀檔案。月份用上面導覽列嘅月份（而家：' + esc(monthLabel(state.payPeriod)) + '）。</div>' +
+    '<div id="upload-preview"></div>' +
+    '<div id="upload-result"></div>' +
+    '</div>';
+  sec.insertBefore(bar, sec.firstChild);
+  uploadState.source = 'tp';
+  uploadState.cgProject = 'CG';
+  uploadState.month = state.payPeriod;
+  $('upload-source').addEventListener('change', function () {
+    uploadState.source = $('upload-source').value;
+    $('cg-project-wrap').hidden = uploadState.source !== 'cg';
+    $('upload-preview').innerHTML = '';
+    $('upload-result').innerHTML = '';
+  });
+  $('cg-project').addEventListener('change', function () {
+    uploadState.cgProject = $('cg-project').value;
+  });
+  $('upload-file').addEventListener('change', function () {
+    var f = $('upload-file').files && $('upload-file').files[0];
+    if (f) parseUploadFile(f);
+    $('upload-file').value = '';
+  });
+  refreshIcons();
+}
+
+function renderDashboardBody(data) {
+  var sec = tabEl('dashboard');
+  if (!sec) return;
   var isHr = session.role === 'HR';
   var locked = !!data.locked;
+  var tutors = data.tutors || [];
+  var zeroTutors = data.zeroPayslipTutors || [];
+  var redCount = data.redCount || 0;
+  var yellowCount = data.yellowCount || 0;
+  var paidTutors = tutors.filter(function (t) { return (t.totalInt || 0) > 0; }).length;
+
   var html = '';
-  html += '<div class="month-summary">';
-  html += '<p><strong>' + esc(monthLabel(data.month)) + '</strong>　';
-  html += locked
-    ? '<span class="badge locked">已鎖定</span> <span class="status">已完成計糧，唔俾新增、改、刪課堂紀錄。要改請用「重開月份（解鎖）」，改動會留記錄。</span>'
-    : '<span class="badge draft">草稿</span>';
-  html += '</p>';
-  html += '<p>支薪期：' + esc((data.payPeriod && data.payPeriod.start) || '') + ' 至 ' +
+  // 月份狀態
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">';
+  html += '<div class="flex flex-wrap items-center justify-between gap-3">';
+  html += '<div><h2 class="text-base font-bold text-slate-900">' + esc(monthLabel(data.month)) + '　' +
+    (locked
+      ? '<span class="badge locked">已鎖定</span> <span class="text-xs text-slate-500">已完成計糧，唔俾新增、改、刪課堂紀錄。要改請用「重開月份（解鎖）」，改動會留記錄。</span>'
+      : '<span class="badge draft">草稿</span>') + '</h2>';
+  html += '<p class="text-xs sm:text-sm text-slate-500 mt-1">支薪期：' + esc((data.payPeriod && data.payPeriod.start) || '') + ' 至 ' +
     esc((data.payPeriod && data.payPeriod.end) || '') + '　出糧日：' +
-    esc((data.payPeriod && data.payPeriod.payDay) || '') + '</p>';
-  html += '<p>全月總數：<strong>' + money(data.grandTotal) + '</strong>　有薪堂數：<strong>' +
-    fmt(data.validLessons) + ' 堂</strong>　';
-  html += data.threeWayOk
-    ? '<span class="badge ok">核對通過</span>'
-    : '<span class="badge bad">有紅燈（' + fmt(data.redCount) + '）</span>';
-  if (data.yellowCount) html += '　<span class="badge warn">黃燈 ' + fmt(data.yellowCount) + ' 項</span>';
-  html += '</p>';
+    esc((data.payPeriod && data.payPeriod.payDay) || '') + '　' +
+    (data.threeWayOk
+      ? '<span class="badge ok">核對通過</span>'
+      : '<span class="badge bad">有紅燈（' + fmt(redCount) + '）</span>') +
+    (yellowCount ? '　<span class="badge warn">黃燈 ' + fmt(yellowCount) + ' 項</span>' : '') + '</p></div>';
+  html += '</div>';
   if (data.issues && data.issues.length) {
-    html += '<ul class="issues">';
+    html += '<ul class="mt-3 space-y-1 text-xs">';
     data.issues.forEach(function (it) {
-      html += '<li class="' + esc(it.level || 'yellow') + '">' + esc(it.message || '') +
-        (it.tutorName ? '（' + esc(it.tutorName) + '）' : '') + '</li>';
+      html += '<li class="px-3 py-2 rounded-lg ' + ((it.level || 'yellow') === 'red' ? 'bg-rose-50 text-rose-800 border border-rose-200' : 'bg-amber-50 text-amber-800 border border-amber-200') + '">' +
+        esc(it.message || '') + (it.tutorName ? '（' + esc(it.tutorName) + '）' : '') + '</li>';
     });
     html += '</ul>';
   }
   html += '</div>';
 
-  // 每位老師總數（董事版得總數＋糧單安全行；HR 版有埋明細）。
-  var tutors = data.tutors || [];
-  html += '<table class="tbl"><thead><tr><th>老師</th><th>總報酬</th>' +
-    (isHr ? '<th>數學累計</th><th>年度（網上）</th>' : '') +
-    '<th></th></tr></thead><tbody>';
+  // KPI Cards
+  html += '<div class="grid grid-cols-2 lg:grid-cols-4 gap-4">';
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm"><div class="text-xs font-medium text-slate-500">本月出糧總額（整數）</div>' +
+    '<div class="text-2xl sm:text-3xl font-bold text-indigo-700 mt-1">' + money(data.grandTotal) + '</div>' +
+    '<div class="text-xs text-slate-400 mt-1">每科小計 1 位小數相加，再四捨五入至整數</div></div>';
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm"><div class="text-xs font-medium text-slate-500">糧單人數（含 $0 糧單）</div>' +
+    '<div class="text-2xl sm:text-3xl font-bold text-slate-900 mt-1">' + fmt(tutors.length + zeroTutors.length) + '</div>' +
+    '<div class="text-xs text-slate-400 mt-1">有薪 ' + fmt(paidTutors) + ' 位 · $0 糧單 ' + fmt(zeroTutors.length) + ' 位</div></div>';
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm"><div class="text-xs font-medium text-slate-500">有效課堂（網上＋實體）</div>' +
+    '<div class="text-2xl sm:text-3xl font-bold text-slate-900 mt-1">' + fmt(data.validLessons) + '</div>' +
+    '<div class="text-xs text-slate-400 mt-1">有薪堂數；試堂／Availability／IT Support 已排除</div></div>';
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm"><div class="text-xs font-medium text-slate-500">自動核對警示</div>' +
+    '<div class="text-2xl sm:text-3xl font-bold mt-1 ' + (redCount > 0 ? 'text-rose-600' : (yellowCount > 0 ? 'text-amber-600' : 'text-emerald-600')) + '">' + fmt(redCount + yellowCount) + '</div>' +
+    '<div class="text-xs text-slate-400 mt-1">紅燈 ' + fmt(redCount) + ' 項 · 黃燈 ' + fmt(yellowCount) + ' 項</div></div>';
+  html += '</div>';
+
+  // Summary Table + Chart
+  html += '<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">';
+  html += '<div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">';
+  html += '<div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2">' +
+    '<h3 class="text-sm font-bold text-slate-900">每位導師本月合併薪金總覽（網上＋實體＋時薪＋固定）</h3>' +
+    '<span class="text-xs text-slate-500">點擊導師直接預覽中文糧單</span></div>';
+  html += '<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs sm:text-sm"><thead>' +
+    '<tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+    '<th class="py-3 px-4 font-semibold">正式糧單名</th>' +
+    '<th class="py-3 px-3 font-semibold">計薪模式</th>' +
+    '<th class="py-3 px-3 font-semibold text-right">節數</th>' +
+    '<th class="py-3 px-3 font-semibold text-right">小計參考（1 位小數）</th>' +
+    '<th class="py-3 px-4 font-semibold text-right">糧單整數 (HKD)</th>' +
+    '<th class="py-3 px-3 font-semibold text-center">狀態</th></tr></thead><tbody>';
   tutors.forEach(function (t) {
-    html += '<tr><td>' + esc(t.formalName) + '</td><td class="num">' + money(t.totalInt) + '</td>';
-    if (isHr) {
-      html += '<td class="num">' + fmt(t.mathsCount || 0) + ' 堂' +
-        (t.mathsRate ? '（' + Math.round((t.mathsRate || 0) * 100) + '%）' : '') + '</td>';
-      html += '<td class="num">' + money(t.annualAmount) + '</td>';
-    }
-    html += '<td><button type="button" class="linkbtn" data-payslip="' + esc(t.formalName) + '">睇糧單</button></td></tr>';
+    var modes = tutorModes(t);
+    var modesHtml = modes.map(function (m) {
+      return '<span class="inline-block px-2 py-0.5 text-[11px] rounded-md ' +
+        (m === '實體班' ? 'bg-violet-100 text-violet-700' : (m === '搵唔到規則' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-700')) +
+        ' mr-1">' + esc(m) + '</span>';
+    }).join('') || '<span class="text-slate-400 text-[11px]">本月無堂 ($0)</span>';
+    var statusHtml = tutorHasRed(t)
+      ? '<span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-rose-100 text-rose-700">紅燈</span>'
+      : '<span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-100 text-emerald-700">已核對</span>';
+    html += '<tr class="hover:bg-indigo-50/40 cursor-pointer transition border-b border-slate-100" data-open-payslip="' + esc(t.formalName) + '">' +
+      '<td class="py-2.5 px-4 font-semibold text-slate-900">' + esc(t.formalName) + '</td>' +
+      '<td class="py-2.5 px-3">' + modesHtml + '</td>' +
+      '<td class="py-2.5 px-3 text-right font-medium text-slate-700">' + fmt(tutorLessons(t)) + '</td>' +
+      '<td class="py-2.5 px-3 text-right text-slate-500">' + money1(tutorSubtotal1dp(t)) + '</td>' +
+      '<td class="py-2.5 px-4 text-right font-bold ' + ((t.totalInt || 0) > 0 ? 'text-indigo-700' : 'text-slate-400') + '">' + money(t.totalInt) + '</td>' +
+      '<td class="py-2.5 px-3 text-center">' + statusHtml + '</td></tr>';
   });
-  html += '</tbody></table>';
-  if (data.zeroPayslipTutors && data.zeroPayslipTutors.length) {
-    html += '<p class="note">$0 糧單老師（今個月冇堂，照出 $0 糧單）：' +
-      data.zeroPayslipTutors.map(esc).join('、') + '</p>';
+  if (zeroTutors.length) {
+    zeroTutors.forEach(function (n) {
+      html += '<tr class="border-b border-slate-100"><td class="py-2.5 px-4 font-semibold text-slate-900">' + esc(n) + '</td>' +
+        '<td class="py-2.5 px-3"><span class="text-slate-400 text-[11px]">本月無堂 ($0)</span></td>' +
+        '<td class="py-2.5 px-3 text-right font-medium text-slate-700">0</td>' +
+        '<td class="py-2.5 px-3 text-right text-slate-500">$0.0</td>' +
+        '<td class="py-2.5 px-4 text-right font-bold text-slate-400">$0</td>' +
+        '<td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-100 text-emerald-700">已核對</span></td></tr>';
+    });
   }
+  html += '</tbody></table></div></div>';
 
-  // HR 專用：計糧預覽／寫入、鎖定／解鎖、計數明細。
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col">' +
+    '<h3 class="text-sm font-bold text-slate-900 mb-3">各導師薪金分佈（HKD）</h3>' +
+    '<div class="relative h-72 flex-1"><canvas id="payrollChart"></canvas></div>' +
+    '<div class="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-500 space-y-1">' +
+    '<div class="flex justify-between"><span>三方對數驗證：</span><span class="font-semibold ' + (data.threeWayOk && redCount === 0 ? 'text-emerald-600' : 'text-rose-600') + '">' +
+    (data.threeWayOk && redCount === 0 ? '三方 100% 吻合 ✓' : (redCount > 0 ? '尚有 ' + redCount + ' 項紅燈' : '吻合（含提醒）')) + '</span></div>' +
+    '<div class="flex justify-between"><span>進位規則（已拍板）：</span><span class="font-medium text-slate-700">每科小計 1 位小數，總數整數</span></div>' +
+    '<div class="flex justify-between"><span>發薪日：</span><span class="font-medium text-slate-700">次月 7 號</span></div>' +
+    '</div></div>';
+  html += '</div>';
+
+  // HR 專用：計糧操作＋計數明細
   if (isHr) {
-    html += '<div class="actions"><h3>計糧</h3>' +
-      '<button type="button" id="calc-preview" class="btn">計糧預覽（只列差異，唔寫入）</button> ' +
-      '<button type="button" id="calc-apply" class="btn primary">重計並寫入</button> ' +
+    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold text-slate-900 mb-3">計糧操作</h3>' +
+      '<div class="flex flex-wrap items-center gap-2">' +
+      '<button type="button" id="calc-preview" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition">計糧預覽（只列差異，唔寫入）</button> ' +
+      '<button type="button" id="calc-apply" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">重計並寫入</button> ' +
       (locked
-        ? '<button type="button" id="month-unlock" class="btn danger">重開月份（解鎖）</button>'
-        : '<button type="button" id="month-lock" class="btn">完成計糧（鎖定）</button>') +
-      '<div id="calc-result" class="status"></div></div>';
-    html += '<div class="actions"><h3>HR 計數明細（只限 HR，董事睇唔到）</h3>' +
-      '<p class="note">呢度先可以睇每堂學費、手續費、淨學費、分成。呢啲資料絕對唔可以出現喺老師糧單。</p>' +
-      '<button type="button" id="detail-toggle" class="btn">顯示／收起計數明細</button> ' +
-      '<button type="button" id="detail-csv" class="btn">匯出 Excel（CSV）</button>' +
-      '<div id="detail-body" hidden></div></div>';
+        ? '<button type="button" id="month-unlock" class="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-sm font-medium rounded-xl transition">重開月份（解鎖）</button>'
+        : '<button type="button" id="month-lock" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-xl transition">完成計糧（鎖定）</button>') +
+      '</div><div id="calc-result" class="text-sm text-slate-600 mt-3"></div></div>';
+
+    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold text-slate-900 mb-2">HR 計數明細（只限 HR，董事睇唔到）</h3>' +
+      '<p class="text-xs text-slate-500 mb-3">呢度先可以睇每堂學費、手續費、淨學費、分成。呢啲資料絕對唔可以出現喺老師糧單。</p>' +
+      '<div class="flex flex-wrap items-center gap-2">' +
+      '<button type="button" id="detail-toggle" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition">顯示／收起計數明細</button> ' +
+      '<button type="button" id="detail-csv" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition">匯出 Excel（CSV）</button></div>' +
+      '<div id="detail-body" class="mt-3 overflow-x-auto" hidden></div></div>';
   }
 
-  body.innerHTML = html;
-  body.querySelectorAll('[data-payslip]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      showView('payslips');
-      setTimeout(function () { loadPayslip(b.getAttribute('data-payslip')); }, 0);
+  sec.innerHTML = html;
+  renderDashboardUploadBar();
+
+  sec.querySelectorAll('tr[data-open-payslip]').forEach(function (tr) {
+    tr.addEventListener('click', function () {
+      state.selectedPayslipTutor = tr.getAttribute('data-open-payslip');
+      switchTab('payslips');
     });
   });
+
+  // Chart.js bar chart（載入唔到就唔畫，唔阻其他嘢）。
+  if (typeof Chart !== 'undefined') {
+    var chartData = tutors.filter(function (t) { return (t.totalInt || 0) > 0; });
+    var ctx = $('payrollChart');
+    if (ctx) {
+      if (payrollChartInstance) payrollChartInstance.destroy();
+      payrollChartInstance = new Chart(ctx.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: chartData.map(function (s) { return s.formalName.split(' ')[0]; }),
+          datasets: [{ label: '糧單整數 (HKD)', data: chartData.map(function (s) { return s.totalInt; }), backgroundColor: '#4f46e5', borderRadius: 6 }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true, ticks: { callback: function (v) { return '$' + v; } } }, x: { grid: { display: false } } }
+        }
+      });
+    }
+  }
+
   if (isHr) {
     $('calc-preview').addEventListener('click', function () { runCalc(data.month, true); });
     $('calc-apply').addEventListener('click', function () {
@@ -534,13 +782,13 @@ function renderMonthBody(data) {
     var lockBtn = $('month-lock');
     if (lockBtn) lockBtn.addEventListener('click', function () {
       if (!confirm('完成計糧並鎖定 ' + monthLabel(data.month) + '？鎖定後唔俾新增、改、刪課堂紀錄。')) return;
-      api('lockMonth', { month: data.month }).then(function () { loadMonth(data.month); })
+      api('lockMonth', { month: data.month }).then(function () { loadMonthData(data.month, true).then(renderDashboardBody); })
         .catch(function (e) { alert('鎖定失敗：' + e.message); });
     });
     var unlockBtn = $('month-unlock');
     if (unlockBtn) unlockBtn.addEventListener('click', function () {
       if (!confirm('重開月份（解鎖）' + monthLabel(data.month) + '？解鎖會留記錄，解鎖後唔會自動重計，請先用計糧預覽睇差異清單。')) return;
-      api('unlockMonth', { month: data.month }).then(function () { loadMonth(data.month); })
+      api('unlockMonth', { month: data.month }).then(function () { loadMonthData(data.month, true).then(renderDashboardBody); })
         .catch(function (e) { alert('解鎖失敗：' + e.message); });
     });
     $('detail-toggle').addEventListener('click', function () {
@@ -550,6 +798,7 @@ function renderMonthBody(data) {
     });
     $('detail-csv').addEventListener('click', function () { exportHrDetailCsv(data); });
   }
+  refreshIcons();
 }
 
 function runCalc(month, preview) {
@@ -563,20 +812,20 @@ function runCalc(month, preview) {
       html += '<p>已寫入：全月 ' + money(data.grandTotal) + '，有薪 ' + fmt(data.validLessons) + ' 堂。' + esc(data.annualNote || '') + '</p>';
     }
     if (data.diffs && data.diffs.length) {
-      html += '<table class="tbl"><thead><tr><th>老師</th><th>舊總數</th><th>新總數</th><th>差額</th><th>備註</th></tr></thead><tbody>';
+      html += '<div class="overflow-x-auto mt-2"><table class="w-full text-left border-collapse text-xs sm:text-sm"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200"><th class="py-2 px-3">老師</th><th class="py-2 px-3 text-right">舊總數</th><th class="py-2 px-3 text-right">新總數</th><th class="py-2 px-3 text-right">差額</th><th class="py-2 px-3">備註</th></tr></thead><tbody>';
       data.diffs.forEach(function (d) {
-        html += '<tr><td>' + esc(d.tutor) + '</td><td class="num">' +
-          (d.oldTotal != null ? money(d.oldTotal) : '—') + '</td><td class="num">' +
-          (d.newTotal != null ? money(d.newTotal) : '—') + '</td><td class="num">' +
-          (d.diff != null ? money(d.diff) : '—') + '</td><td>' +
+        html += '<tr class="border-b border-slate-100"><td class="py-2 px-3 font-medium">' + esc(d.tutor) + '</td><td class="py-2 px-3 text-right">' +
+          (d.oldTotal != null ? money(d.oldTotal) : '—') + '</td><td class="py-2 px-3 text-right">' +
+          (d.newTotal != null ? money(d.newTotal) : '—') + '</td><td class="py-2 px-3 text-right">' +
+          (d.diff != null ? money(d.diff) : '—') + '</td><td class="py-2 px-3">' +
           esc(d.message || (d.missingRule ? '有課程搵唔到分成規則' : '')) + '</td></tr>';
       });
-      html += '</tbody></table>';
+      html += '</tbody></table></div>';
     } else {
       html += '<p>零差異。</p>';
     }
     if (res) res.innerHTML = html;
-    if (!preview) loadMonth(month);
+    if (!preview) loadMonthData(month, true).then(renderDashboardBody);
   }).catch(function (e) {
     if (res) res.innerHTML = viewError(e.message);
   });
@@ -584,15 +833,13 @@ function runCalc(month, preview) {
 
 // HR 計數明細表：每堂學費、手續費、淨學費、分成、該科總額（只限 HR）。
 function renderHrDetail(container, data) {
-  var rows = [['老師', '課程', '每堂學費', '套票堂數', '堂數', '每堂手續費', '淨學費／堂', '分成／計法', '該科總額']];
-  var html = '<table class="tbl small"><thead><tr>' +
-    rows[0].map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') +
+  var html = '<table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+    ['老師', '課程', '每堂學費', '套票堂數', '堂數', '每堂手續費', '淨學費／堂', '分成／計法', '該科總額'].map(function (h) { return '<th class="py-2 px-2">' + h + '</th>'; }).join('') +
     '</tr></thead><tbody>';
   (data.tutors || []).forEach(function (t) {
     (t.lines || []).forEach(function (l) {
       var method = '';
       if (l.kind === 'sanko-fixed' || l.kind === 'sanko-fixed-300') {
-        // Sanko 固定費率由老師記錄 fixedLessonRate 決定（預設 $300）；舊檔 kind 係 sanko-fixed-300、無 fixedRate 欄位，預設 $300。
         var sankoRate = (l.fixedRate != null) ? l.fixedRate : 300;
         method = 'Sanko 固定 $' + fmt(sankoRate) + '／堂';
       }
@@ -604,14 +851,14 @@ function renderHrDetail(container, data) {
       else if (l.kind === 'missing-rule') method = '搵唔到規則';
       else if (l.rateLabel) method = l.rateLabel;
       else method = (l.kind || '');
-      html += '<tr><td>' + esc(t.formalName) + '</td><td>' + esc(l.course) + '</td>' +
-        '<td class="num">' + (l.feePerLesson != null ? money(l.feePerLesson) : '—') + '</td>' +
-        '<td class="num">' + fmt(l.packageLessons) + '</td>' +
-        '<td class="num">' + fmt(l.lessons) + (l.hours ? '（' + fmt(l.hours, 2) + ' 小時）' : '') + '</td>' +
-        '<td class="num">' + (l.chargePerLesson != null ? money2(l.chargePerLesson) : '—') + '</td>' +
-        '<td class="num">' + (l.netPerLesson != null ? money2(l.netPerLesson) : '—') + '</td>' +
-        '<td>' + esc(method) + '</td>' +
-        '<td class="num">' + money1(lineSubtotal(l)) + '</td></tr>';
+      html += '<tr class="border-b border-slate-100"><td class="py-2 px-2">' + esc(t.formalName) + '</td><td class="py-2 px-2">' + esc(l.course) + '</td>' +
+        '<td class="py-2 px-2 text-right">' + (l.feePerLesson != null ? money(l.feePerLesson) : '—') + '</td>' +
+        '<td class="py-2 px-2 text-right">' + fmt(l.packageLessons) + '</td>' +
+        '<td class="py-2 px-2 text-right">' + fmt(l.lessons) + (l.hours ? '（' + fmt(l.hours, 2) + ' 小時）' : '') + '</td>' +
+        '<td class="py-2 px-2 text-right">' + (l.chargePerLesson != null ? money2(l.chargePerLesson) : '—') + '</td>' +
+        '<td class="py-2 px-2 text-right">' + (l.netPerLesson != null ? money2(l.netPerLesson) : '—') + '</td>' +
+        '<td class="py-2 px-2">' + esc(method) + '</td>' +
+        '<td class="py-2 px-2 text-right font-medium">' + money1(lineSubtotal(l)) + '</td></tr>';
     });
   });
   html += '</tbody></table>';
@@ -632,296 +879,1014 @@ function exportHrDetailCsv(data) {
 }
 
 // ---------------------------------------------------------------------------
-// §7. 糧單頁 — payslip action（安全版：只可以有課程名／節數／該科總額／總報酬）
+// §7. 匯出可修改 Excel＋AUDIT（導覽列按鈕）
+//      數據來源全部係後端：annual action（年度表）＋而家月份嘅 getMonth。
+//      唔用任何寫死喺前端嘅歷史數字。稅表係 IR56M。
 // ---------------------------------------------------------------------------
-var payslipCache = { month: '', teacher: '', data: null };
+function exportAuditExcel() {
+  if (typeof XLSX === 'undefined') {
+    showToast('試算表匯出器（SheetJS）載入唔到，請檢查網絡後再試。');
+    return;
+  }
+  var month = state.payPeriod || todayMonth();
+  var monthData = (monthCache.month === month) ? monthCache.data : null;
+  var pAnnual = api('annual', { year: '2026-27' });
+  var pMonth = monthData ? Promise.resolve(monthData) : loadMonthData(month).catch(function () { return null; });
+  var pLog = api('getChangeLog', {}).catch(function () { return { entries: [] }; });
+  Promise.all([pAnnual, pMonth, pLog]).then(function (res) {
+    var annual = res[0], mData = res[1], log = res[2];
+    var wb = XLSX.utils.book_new();
 
-function renderPayslips() {
-  var v = viewEl(
-    '<h2>糧單</h2>' +
-    '<p class="note">糧單只列課程名（入面已有 HKD／堂）、節數、該科總額、總報酬。<strong>唔會顯示</strong>每堂學費、手續費、淨學費、分成、身份證、MPF、銀行戶口。</p>' +
-    monthPickerHtml(monthCache.month || todayMonth()) +
-    '<p><label>老師 <select id="payslip-teacher"><option value="">— 請先載入月份，再揀老師 —</option></select></label> ' +
-    '<button type="button" id="payslip-load" class="btn">睇糧單</button></p>' +
-    '<div id="payslip-body"></div>'
-  );
-  $('month-load').addEventListener('click', function () {
-    var m = $('month-input').value;
-    if (!isValidMonth(m)) { $('payslip-body').innerHTML = viewError('月份格式唔啱。'); return; }
-    loadPayslipTeachers(m);
+    // 年度表：老師／項目 × 月份（4 月至 3 月）＋全年（IR56M）。
+    var auditAoa = [['導師／項目'].concat(MONTH_KEYS).concat(['全年 (IR56M)', '上年度', '差額', '差額 %'])];
+    (annual.rows || []).forEach(function (r) {
+      var row = [r.teacher];
+      MONTH_KEYS.forEach(function (m) { row.push((r.months && r.months[m]) || 0); });
+      row.push(r.total || 0, (r.baselineTotal != null ? r.baselineTotal : ''), (r.diff != null ? r.diff : ''), (r.diffPct != null ? r.diffPct : ''));
+      auditAoa.push(row);
+    });
+    var totRow = ['單月總數'];
+    MONTH_KEYS.forEach(function (m) { totRow.push((annual.monthlyTotals || {})[m] || 0); });
+    totRow.push(annual.grandTotal || 0, '', '', '');
+    auditAoa.push(totRow);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(auditAoa), '0426-27 薪金例表,AUDIT');
+
+    // 月度總覽（而家月份）。
+    if (mData) {
+      var summaryRows = (mData.tutors || []).map(function (t) {
+        var parts = (t.lines || []).map(function (l) {
+          return l.course + ' x' + (l.lessons || 0) + ' = ' + money1(lineSubtotal(l));
+        });
+        return {
+          'Tutor': t.formalName, 'Total Lessons': tutorLessons(t),
+          'Subtotal 1dp (HKD)': tutorSubtotal1dp(t),
+          'Payslip Rounded (HKD)': t.totalInt, 'Breakdown': parts.join('\n')
+        };
+      });
+      summaryRows.push({ 'Tutor': '總計', 'Total Lessons': mData.validLessons, 'Subtotal 1dp (HKD)': '', 'Payslip Rounded (HKD)': mData.grandTotal, 'Breakdown': '' });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'AUDIT_Summary');
+    }
+
+    // 改數紀錄（Audit Trail）。
+    var trailRows = (log.entries && log.entries.length ? log.entries : [{ at: '-', by: '-', action: '初始輸出', detail: '無手動改數' }])
+      .map(function (en) { return { '時間': en.at || '', '動作': en.action || '', '邊個': en.by || '', '詳情': en.detail || '' }; });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(trailRows), 'Audit_Trail');
+
+    XLSX.writeFile(wb, 'MegaThink_Payroll_AUDIT_' + month + '.xlsx');
+    showToast('已匯出可修改 Excel（含 0426-27 AUDIT 及 Audit Trail）');
+  }).catch(function (e) {
+    showToast('匯出失敗：' + e.message);
   });
-  $('month-input').addEventListener('change', function () {
-    var m = $('month-input').value;
-    if (isValidMonth(m)) loadPayslipTeachers(m);
-  });
-  $('payslip-load').addEventListener('click', function () {
-    var t = $('payslip-teacher').value;
-    if (t) loadPayslip(t);
-  });
-  loadPayslipTeachers($('month-input').value);
 }
 
-function loadPayslipTeachers(month) {
-  var sel = $('payslip-teacher');
-  var body = $('payslip-body');
-  if (body) body.innerHTML = viewLoading('載入老師名單…');
-  // 用 getMonth 攞老師名單（董事版只回總數＋安全行，夠用）。
-  api('getMonth', { month: month }).then(function (data) {
-    monthCache.month = month;
-    var names = (data.tutors || []).map(function (t) { return t.formalName; });
-    (data.zeroPayslipTutors || []).forEach(function (n) {
-      if (names.indexOf(n) === -1) names.push(n);
-    });
-    names.sort();
-    sel.innerHTML = names.length
-      ? names.map(function (n) { return '<option value="' + esc(n) + '">' + esc(n) + '</option>'; }).join('')
-      : '<option value="">呢個月未有老師</option>';
-    if (body) body.innerHTML = '<p class="status">請揀老師，再撳「睇糧單」。' +
-      (data.locked ? '呢個月已鎖定。' : '') + '</p>';
+// ---------------------------------------------------------------------------
+// §8. 自動核對中心（只限 HR）— 用 getMonth 嘅 issues＋計數明細
+//      呢度係 HR 內部核對畫面，可以睇學費／手續費／分成；董事入唔到呢頁。
+//      注意：逐行排除／手動改數冇後端 action（後端以月檔為準），
+//      所以呢頁係唯讀核對；要改數請用總覽頁嘅「計糧預覽／重計並寫入」
+//      或者重新上傳報表。
+// ---------------------------------------------------------------------------
+function renderAudit() {
+  var sec = tabEl('audit');
+  if (!sec) return;
+  var month = state.payPeriod || todayMonth();
+  sec.innerHTML = viewLoading('載入 ' + monthLabel(month) + ' 核對資料…');
+  loadMonthData(month).then(function (data) {
+    renderAuditBody(data);
   }).catch(function (e) {
     if (e.code === 'month-not-found') {
-      sel.innerHTML = '<option value="">— 未有課堂紀錄 —</option>';
-      if (body) body.innerHTML = '<div class="alert warn"><strong>' + esc(monthLabel(month)) + ' 未有課堂紀錄。</strong><p>請先去「上傳上堂記錄」上傳報表。</p></div>';
-    } else if (body) {
-      body.innerHTML = viewError(e.message);
+      sec.innerHTML = '<div class="bg-amber-50 border border-amber-200 rounded-2xl p-5 shadow-sm"><h2 class="text-base font-bold text-amber-900">' + esc(monthLabel(month)) + ' 未有課堂紀錄。</h2><p class="text-sm text-amber-800 mt-1">請先去「總覽與匯入」上傳報表。</p></div>';
+    } else {
+      sec.innerHTML = viewError(e.message);
     }
   });
 }
 
-function loadPayslip(teacher) {
-  var month = $('month-input') ? $('month-input').value : monthCache.month;
-  var body = $('payslip-body');
-  if (!month || !isValidMonth(month)) { if (body) body.innerHTML = viewError('月份格式唔啱。'); return; }
-  if (body) body.innerHTML = viewLoading('載入 ' + teacher + ' ' + monthLabel(month) + ' 糧單…');
-  api('payslip', { month: month, teacher: teacher }).then(function (data) {
-    payslipCache = { month: month, teacher: teacher, data: data };
-    renderPayslipBody(data);
-  }).catch(function (e) {
-    if (body) body.innerHTML = viewError(e.message);
-  });
-}
+function renderAuditBody(data) {
+  var sec = tabEl('audit');
+  if (!sec) return;
+  var redCount = data.redCount || 0;
+  var yellowCount = data.yellowCount || 0;
+  var issues = data.issues || [];
 
-function renderPayslipBody(data) {
-  var body = $('payslip-body');
-  if (!body) return;
-  var lines = data.lines || [];
-  var html = '<div class="payslip" id="payslip-doc">';
-  html += '<div class="payslip-head"><img class="logo small" src="logo.png" alt="MEGA THINK" width="96" height="73">' +
-    '<div><h3>支付員工薪金單據</h3><p>' + esc(data.company || SCHOOL) + '　電話 ' + esc(data.phone || SCHOOL_PHONE) + '</p></div></div>';
-  html += '<table class="payslip-meta"><tbody>' +
-    '<tr><th>員工姓名</th><td>' + esc(data.teacher) + '</td><th>職位</th><td>' + esc(data.position || '') + '</td></tr>' +
-    '<tr><th>支薪期</th><td>' + esc((data.payPeriod && data.payPeriod.start) || '') + ' 至 ' +
-    esc((data.payPeriod && data.payPeriod.end) || '') + '</td><th>入職日期</th><td>' +
-    esc(data.joinDate || '') + '</td></tr>' +
-    '<tr><th>出糧日期</th><td>' + esc((data.payPeriod && data.payPeriod.payDay) || '') + '</td><th>狀態</th><td>' +
-    (data.locked ? '已鎖定' : '草稿') + '</td></tr>' +
-    '</tbody></table>';
-  html += '<table class="tbl"><thead><tr><th>課程</th><th>節數</th><th>時數</th><th>該科總額</th></tr></thead><tbody>';
-  if (!lines.length) {
-    html += '<tr><td colspan="4">今個月冇堂，$0 糧單。</td></tr>';
-  }
-  lines.forEach(function (l) {
-    html += '<tr><td>' + esc(l.course) + '</td><td class="num">' + fmt(l.lessons) + '</td>' +
-      '<td class="num">' + (l.hours ? fmt(l.hours, 2) : '—') + '</td>' +
-      '<td class="num">' + money1(l.subtotal1dp) + '</td></tr>';
-  });
-  html += '</tbody><tfoot><tr><th colspan="3">總報酬</th><th class="num">' + money(data.totalInt) + '</th></tr></tfoot></table>';
-  html += '<p class="note">Gross Wages：' + money(data.totalInt) + '　Nett Wages：' + money(data.totalInt) +
-    '（Gross = Nett）。檔名：' + esc(data.fileName || '') + '</p>';
-  html += '</div>';
-  html += '<div class="actions">' +
-    '<button type="button" id="payslip-print" class="btn primary">列印／存 PDF</button> ';
-  if (session.role === 'HR') {
-    html += '<label class="file-label">上傳糧單 PDF 去 Drive <input type="file" id="payslip-pdf" accept="application/pdf"></label> ' +
-      '<span class="status" id="payslip-upload-status"></span>';
-  }
-  html += '</div>';
-  body.innerHTML = html;
-  $('payslip-print').addEventListener('click', function () {
-    var pa = $('print-area');
-    pa.innerHTML = $('payslip-doc').outerHTML;
-    pa.hidden = false;
-    document.body.classList.add('printing');
-    window.print();
-    setTimeout(function () {
-      document.body.classList.remove('printing');
-      pa.hidden = true;
-      pa.innerHTML = '';
-    }, 500);
-  });
-  var pdfInput = $('payslip-pdf');
-  if (pdfInput) {
-    pdfInput.addEventListener('change', function () {
-      var f = pdfInput.files && pdfInput.files[0];
-      if (!f) return;
-      var st = $('payslip-upload-status');
-      if (st) st.textContent = '上傳緊…';
-      readFileAsBase64(f).then(function (b64) {
-        return api('uploadPayslipPdf', { month: data.month, teacher: data.teacher, contentBase64: b64 });
-      }).then(function (res) {
-        if (st) st.textContent = '已上傳：' + res.fileName;
-      }).catch(function (e) {
-        if (st) st.textContent = '上傳失敗：' + e.message;
-      });
+  var html = '';
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">';
+  html += '<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3"><div>' +
+    '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="shield-alert" class="w-5 h-5 text-rose-600"></i> 自動核對閘口（出糧前必檢）</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">自動排除 Availability、Trial Class、IT Support；搵唔到分成規則會成批停低；所有手動改數會自動寫入改數紀錄。</p></div></div>';
+  html += '<div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">';
+  html += '<div class="p-3.5 rounded-xl border ' + (redCount === 0 ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200') + '">' +
+    '<div class="text-xs font-semibold ' + (redCount === 0 ? 'text-emerald-800' : 'text-rose-800') + '">1. 紅燈阻擋檢查</div>' +
+    '<div class="text-xs mt-1 ' + (redCount === 0 ? 'text-emerald-700' : 'text-rose-700') + '">' + (redCount === 0 ? '所有有效堂數均無規則缺失，可以出糧。' : '尚有 ' + redCount + ' 項紅燈阻擋項目需處理。') + '</div></div>';
+  html += '<div class="p-3.5 rounded-xl border bg-slate-50 border-slate-200">' +
+    '<div class="text-xs font-semibold text-slate-800">2. 三方堂數與金額對數</div>' +
+    '<div class="text-xs mt-1 text-slate-600">有效有薪 ' + fmt(data.validLessons) + ' 堂；全月總數 ' + money(data.grandTotal) + '；' + (data.threeWayOk ? '三方吻合。' : '三方未吻合，請核對。') + '</div></div>';
+  html += '<div class="p-3.5 rounded-xl border ' + (yellowCount === 0 ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200') + '">' +
+    '<div class="text-xs font-semibold ' + (yellowCount === 0 ? 'text-emerald-800' : 'text-amber-800') + '">3. 黃燈提醒</div>' +
+    '<div class="text-xs mt-1 ' + (yellowCount === 0 ? 'text-emerald-700' : 'text-amber-700') + '">' + (yellowCount === 0 ? '無黃燈提醒。' : '共有 ' + yellowCount + ' 項黃燈提醒（例如無合約課程、數學臨界點）。') + '</div></div>';
+  html += '</div></div>';
+
+  // Alerts list
+  var filtered = issues.filter(function (a) { return state.auditFilter === 'all' || (a.level || 'yellow') === state.auditFilter; });
+  html += '<div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">' +
+    '<div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">' +
+    '<h3 class="text-sm font-bold text-slate-900">異常及需覆核項目明細</h3>' +
+    '<div class="flex items-center gap-2 text-xs">' +
+    '<button type="button" data-audit-filter="all" class="audit-filter-btn px-2.5 py-1 rounded-lg font-medium ' + (state.auditFilter === 'all' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600') + '">全部</button>' +
+    '<button type="button" data-audit-filter="red" class="audit-filter-btn px-2.5 py-1 rounded-lg font-medium ' + (state.auditFilter === 'red' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600') + '">紅燈阻擋</button>' +
+    '<button type="button" data-audit-filter="yellow" class="audit-filter-btn px-2.5 py-1 rounded-lg font-medium ' + (state.auditFilter === 'yellow' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600') + '">黃燈提醒</button>' +
+    '</div></div><div class="divide-y divide-slate-100">';
+  if (!filtered.length) {
+    html += '<div class="p-8 text-center text-sm text-emerald-600 font-medium">全部核對通過！Trial Class、Availability 與 IT Support 已自動排除，可以安心出糧單。</div>';
+  } else {
+    filtered.forEach(function (a) {
+      var isRed = (a.level || 'yellow') === 'red';
+      html += '<div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">' +
+        '<div class="space-y-1"><div class="flex items-center gap-2">' +
+        (isRed ? '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-rose-100 text-rose-700">紅燈</span>' : '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-700">黃燈</span>') +
+        '<span class="text-xs font-bold text-slate-900">' + esc(a.tutorName || '') + '</span></div>' +
+        '<p class="text-xs text-slate-500">' + esc(a.message || '') + '</p></div></div>';
     });
   }
+  html += '</div></div>';
+
+  // Ledger：逐科計數核對明細（HR 內部，可睇學費／手續費／分成）。
+  var tutorNames = (data.tutors || []).map(function (t) { return t.formalName; }).sort();
+  html += '<div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">' +
+    '<div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">' +
+    '<h3 class="text-sm font-bold text-slate-900">逐科計數核對明細（網上＋實體班）</h3>' +
+    '<select id="ledgerTutorFilter" class="px-3 py-1.5 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white">' +
+    '<option value="ALL">全部導師</option>' +
+    tutorNames.map(function (n) { return '<option value="' + esc(n) + '"' + (n === state.ledgerTutorFilter ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') +
+    '</select></div>' +
+    '<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs"><thead>' +
+    '<tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+    '<th class="py-2.5 px-3">導師</th><th class="py-2.5 px-3">課程</th><th class="py-2.5 px-3">計法</th>' +
+    '<th class="py-2.5 px-3 text-right">學費／淨額</th><th class="py-2.5 px-3 text-right">分成／時薪</th>' +
+    '<th class="py-2.5 px-3 text-right">節數</th><th class="py-2.5 px-3 text-right">該科總額</th></tr></thead>' +
+    '<tbody>';
+  (data.tutors || []).forEach(function (t) {
+    if (state.ledgerTutorFilter !== 'ALL' && t.formalName !== state.ledgerTutorFilter) return;
+    (t.lines || []).forEach(function (l) {
+      var isRed = l.kind === 'missing-rule';
+      var method = '';
+      if (l.kind === 'sanko-fixed' || l.kind === 'sanko-fixed-300') method = 'Sanko 固定 $' + fmt(l.fixedRate != null ? l.fixedRate : 300) + '／堂';
+      else if (l.kind === 'fixed-amount') method = '固定每堂';
+      else if (l.kind === 'hourly') method = '時薪 $' + fmt(l.hourlyRate) + '／小時';
+      else if (l.splitUsed != null) method = (l.kind === 'progressive' ? '數學累進 ' : '固定分成 ') + Math.round(l.splitUsed * 100) + '%';
+      else if (l.kind === 'missing-rule') method = '搵唔到規則';
+      else if (l.rateLabel) method = l.rateLabel;
+      else method = (l.kind || '');
+      html += '<tr class="border-b border-slate-100 ' + (isRed ? 'bg-rose-50/70' : '') + '">' +
+        '<td class="py-2.5 px-3 font-medium text-slate-800">' + esc(t.formalName) + '</td>' +
+        '<td class="py-2.5 px-3 font-medium text-slate-800">' + esc(l.course) + '</td>' +
+        '<td class="py-2.5 px-3"><span class="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">' + esc(lineModeLabel(l)) + '</span></td>' +
+        '<td class="py-2.5 px-3 text-right whitespace-nowrap">' + (l.feePerLesson != null ? money(l.feePerLesson) + (l.netPerLesson != null ? ' → ' + money2(l.netPerLesson) : '') : '—') + '</td>' +
+        '<td class="py-2.5 px-3 text-right whitespace-nowrap font-medium">' + esc(method) + '</td>' +
+        '<td class="py-2.5 px-3 text-right">' + fmt(l.lessons) + (l.hours ? '（' + fmt(l.hours, 2) + ' 小時）' : '') + '</td>' +
+        '<td class="py-2.5 px-3 text-right font-bold ' + (isRed ? 'text-rose-600' : 'text-indigo-700') + '">' + money1(lineSubtotal(l)) + '</td></tr>';
+    });
+  });
+  html += '</tbody></table></div>';
+  html += '<p class="px-5 py-3 text-xs text-slate-500">呢頁係唯讀核對。要改數，請去「總覽與匯入」用「計糧預覽／重計並寫入」，或者重新上傳報表；所有改動會寫入改數紀錄。</p></div>';
+
+  sec.innerHTML = html;
+  sec.querySelectorAll('.audit-filter-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.auditFilter = btn.getAttribute('data-audit-filter');
+      renderAuditBody(data);
+    });
+  });
+  $('ledgerTutorFilter').addEventListener('change', function (e) {
+    state.ledgerTutorFilter = e.target.value;
+    renderAuditBody(data);
+  });
+  refreshIcons();
 }
 
-function readFileAsBase64(file) {
-  return new Promise(function (resolve, reject) {
-    var r = new FileReader();
-    r.onload = function () {
-      var s = String(r.result || '');
-      var idx = s.indexOf('base64,');
-      resolve(idx !== -1 ? s.substring(idx + 7) : s);
-    };
-    r.onerror = function () { reject(new Error('讀唔到檔案。')); };
-    r.readAsDataURL(file);
+// ---------------------------------------------------------------------------
+// §9. 導師合約與分成（只限 HR）— getTeachers ＋ 詳細＋新增規則
+// ---------------------------------------------------------------------------
+var PRIVATE_FIELD_LABELS = {
+  hkid: '身份證號碼', bankAccountName: '戶口名', bankAccountNumber: '出糧戶口號碼',
+  address: '地址', dateOfBirth: '出生日期', email: '電郵', phone: '電話',
+  sex: '性別（M／F）', maritalStatus: '婚姻狀況（1 未婚／喪偶／離婚／分居；2 已婚）',
+  spouseName: '配偶姓名', spouseId: '配偶身份證／護照號碼'
+};
+
+function renderTutors() {
+  var sec = tabEl('tutors');
+  if (!sec) return;
+  sec.innerHTML =
+    '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">' +
+    '<div><h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="user-cog" class="w-5 h-5 text-indigo-600"></i> 導師專屬合約與分成主檔（跟「導師 × 課程」，新老師必須以合約為準）</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">支援計法：數學累進分成、固定百分比、按年級時薪（Leo 制）、實體班（自備教材 60%／公司教材 $100/hr）、固定每堂（Sanko $300）、固定月薪。新增規則請按合約填寫；無合約嘅課程會顯示黃燈「無合約，人手確認」。</p></div>' +
+    '<div class="flex flex-wrap items-center gap-2">' +
+    '<button id="btnAddRule" type="button" class="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition"><i data-lucide="user-plus" class="w-4 h-4"></i> 新增分成規則</button>' +
+    '</div></div>' +
+    '<div class="flex items-center gap-3">' +
+    '<div class="relative flex-1 max-w-md"><i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>' +
+    '<input id="tutorSearchInput" type="text" placeholder="搜尋導師名稱、別名或科目..." class="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"></div>' +
+    '<span id="tutorCountBadge" class="text-xs font-medium text-slate-500"></span></div>' +
+    '<div id="tutorsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>' +
+    '<div id="teacher-detail"></div>';
+  $('tutorSearchInput').addEventListener('input', filterTeachers);
+  $('btnAddRule').addEventListener('click', function () { openRuleModal(null); });
+  api('getTeachers', {}).then(function (data) {
+    teachersCache = data;
+    state.teachersData = data;
+    renderTeachersBody(data.teachers || []);
+  }).catch(function (e) {
+    $('tutorsGrid').innerHTML = viewError(e.message);
+  });
+  refreshIcons();
+}
+
+function filterTeachers() {
+  if (!teachersCache) return;
+  var q = ($('tutorSearchInput').value || '').trim().toLowerCase();
+  var list = (teachersCache.teachers || []).filter(function (t) {
+    if (!q) return true;
+    var hay = [t.payslipName, t.chineseName, (t.subjects || []).join(' '), (t.aliases || []).join(' ')]
+      .join(' ').toLowerCase();
+    return hay.indexOf(q) !== -1;
+  });
+  renderTeachersBody(list);
+}
+
+function renderTeachersBody(list) {
+  var grid = $('tutorsGrid');
+  if (!grid) return;
+  var badge = $('tutorCountBadge');
+  if (badge) badge.textContent = '共 ' + list.length + ' 位導師';
+  grid.innerHTML = list.map(function (t) {
+    var splitText = t.contractDefaultSplit != null
+      ? '合約預設 ' + Math.round(t.contractDefaultSplit * 100) + '%'
+      : '按課程規則';
+    return '<div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between">' +
+      '<div><div class="flex items-start justify-between gap-2"><div>' +
+      '<h4 class="font-bold text-slate-900 text-sm">' + esc(t.payslipName) + (t.chineseName ? ' <span class="text-xs font-normal text-slate-500">' + esc(t.chineseName) + '</span>' : '') + '</h4>' +
+      '<p class="text-[11px] text-slate-500">' + esc(t.position || '') + ' · 入職 ' + esc(t.joinDate || '-') + '</p>' +
+      '</div>' +
+      ((t.status === 'active')
+        ? '<span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-100 text-emerald-700">在職</span>'
+        : '<span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-rose-100 text-rose-700">已離職</span>') +
+      '</div>' +
+      '<ul class="mt-3 text-xs text-slate-600 space-y-1">' +
+      '<li class="flex items-center justify-between gap-2 py-1 border-b border-slate-100"><span class="font-medium text-slate-800">科目</span><span class="text-right">' + esc((t.subjects || []).join('、') || '—') + '</span></li>' +
+      '<li class="flex items-center justify-between gap-2 py-1 border-b border-slate-100"><span class="font-medium text-slate-800">分成</span><span class="text-indigo-700 font-medium text-right">' + esc(splitText) + '</span></li>' +
+      (t.fixedLessonRate != null
+        ? '<li class="flex items-center justify-between gap-2 py-1 border-b border-slate-100"><span class="font-medium text-slate-800">固定堂費（網上）</span><span class="text-indigo-700 font-medium text-right">$' + fmt(t.fixedLessonRate) + '／堂</span></li>'
+        : '') +
+      '<li class="flex items-center justify-between gap-2 py-1"><span class="font-medium text-slate-800">別名</span><span class="text-right text-slate-500">' + esc((t.aliases || []).join('、') || '—') + '</span></li>' +
+      '</ul></div>' +
+      '<div class="flex gap-2 mt-3">' +
+      '<button type="button" data-teacher-id="' + esc(t.id) + '" class="flex-1 px-2.5 py-1.5 text-xs font-medium bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg">詳細／合約</button>' +
+      '<button type="button" data-add-rule="' + esc(t.id) + '" class="flex-1 px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg">新增規則</button>' +
+      '</div></div>';
+  }).join('');
+  grid.querySelectorAll('[data-teacher-id]').forEach(function (b) {
+    b.addEventListener('click', function () { loadTeacherDetail(b.getAttribute('data-teacher-id')); });
+  });
+  grid.querySelectorAll('[data-add-rule]').forEach(function (b) {
+    b.addEventListener('click', function () { openRuleModal(b.getAttribute('data-add-rule')); });
+  });
+}
+
+function loadTeacherDetail(teacherId) {
+  var t = null;
+  (teachersCache.teachers || []).forEach(function (x) { if (x.id === teacherId) t = x; });
+  var box = $('teacher-detail');
+  if (!t || !box) return;
+  box.innerHTML = viewLoading('載入 ' + t.payslipName + ' 詳細資料…');
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  var privP = api('getTeachersPrivate', { teacherId: teacherId }).catch(function () { return { records: [] }; });
+  var contractsP = api('contracts', { op: 'list', teacher: t.payslipName }).catch(function () { return { files: [], contracts: [] }; });
+  Promise.all([privP, contractsP]).then(function (res) {
+    renderTeacherDetail(t, (res[0].records || [])[0] || {}, res[1]);
+  }).catch(function (e) {
+    box.innerHTML = viewError(e.message);
+  });
+}
+
+function renderTeacherDetail(t, priv, contractsRes) {
+  var box = $('teacher-detail');
+  if (!box) return;
+  var html = '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm mt-2"><h3 class="text-base font-bold text-slate-900">' + esc(t.payslipName) + '　' +
+    (t.status === 'active' ? '<span class="badge ok">在職</span>' : '<span class="badge bad">已離職</span>') + '</h3>';
+  html += '<p class="text-sm text-slate-600 mt-1">職位：' + esc(t.position || '') + '　科目：' + esc((t.subjects || []).join('、')) +
+    '　入職：' + esc(t.joinDate || '') + '　別名：' + esc((t.aliases || []).join('、') || '—') + '</p>';
+  if (t.notes) html += '<p class="text-xs text-slate-500 mt-1">備註：' + esc(t.notes) + '</p>';
+
+  // 離職開關
+  html += '<p class="text-sm mt-4"><strong>標記離職／恢復在職：</strong> ' +
+    (t.status === 'active' ? '而家係在職。' : '而家係已離職（唔計薪、唔出糧單，歷史糧單保留）。') +
+    '<br><button type="button" id="teacher-status-toggle" class="mt-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition">' +
+    (t.status === 'active' ? '標記離職' : '恢復在職') + '</button> ' +
+    '<span class="text-xs text-slate-500" id="teacher-status"></span></p>';
+
+  // 固定堂費：有 fixedLessonRate 嘅老師先顯示（而家得 Sanko Tsang $300）。
+  if (t.fixedLessonRate != null) {
+    var curRate = Number(t.fixedLessonRate);
+    html += '<p class="text-sm mt-4"><strong>固定堂費（網上）：</strong> <span id="teacher-rate-current">而家 $' + curRate + '／堂。</span>' +
+      '<br><label class="text-sm">新費率 $ <input type="number" id="teacher-rate-input" min="1" step="1" value="' + curRate + '" class="w-24 px-2 py-1 border border-slate-300 rounded-lg text-sm"></label>／堂 ' +
+      '<button type="button" id="teacher-rate-save" class="mt-2 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">儲存費率</button> ' +
+      '<span class="text-xs text-slate-500" id="teacher-rate-status"></span>' +
+      '<br><span class="text-xs text-slate-500">改完只影響之後計嘅月份（下次計糧／上傳嗰陣用新費率）；已鎖定／已入表嘅月份唔會自動重計，要重開月份再重計。Sanko 網上所有堂一律用呢個費率，唔扣手續費，唔計入數學累計。</span></p>';
+  }
+
+  // 敏感資料（只限 HR）
+  html += '<h4 class="text-sm font-bold text-slate-900 mt-5">敏感資料（只限 HR，唔會顯示俾董事）</h4>' +
+    '<p class="text-xs text-slate-500">身份證、銀行戶口、地址、出生日期等個人資料絕對唔可以俾第二個系統／其他人；呢度只係 HR 人手核對後逐位填。</p>' +
+    '<table class="w-full text-left border-collapse text-xs sm:text-sm mt-2"><tbody>';
+  Object.keys(PRIVATE_FIELD_LABELS).forEach(function (f) {
+    var val = priv[f];
+    html += '<tr class="border-b border-slate-100"><th class="py-2 px-2 w-48 text-slate-600 font-medium">' + esc(PRIVATE_FIELD_LABELS[f]) + '</th><td class="py-2 px-2">' +
+      '<input type="' + (f === 'hkid' || f === 'bankAccountNumber' || f === 'spouseId' ? 'password' : 'text') +
+      '" data-priv-field="' + esc(f) + '" value="' + esc(val == null ? '' : val) + '" placeholder="未填" class="w-full max-w-md px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm">' +
+      (val ? ' <span class="text-xs text-slate-400">已填</span>' : ' <span class="text-xs text-slate-400">未填</span>') + '</td></tr>';
+  });
+  html += '</tbody></table>' +
+    '<button type="button" id="priv-save" class="mt-3 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">儲存敏感資料</button> ' +
+    '<span class="text-xs text-slate-500" id="priv-save-status"></span>';
+
+  // 合約正本
+  var files = contractsRes.files || [];
+  var metas = contractsRes.contracts || t.contracts || [];
+  html += '<h4 class="text-sm font-bold text-slate-900 mt-5">合約檔案（正本）</h4>';
+  if (!files.length && !metas.length) html += '<p class="text-xs text-slate-500">未有合約檔案。</p>';
+  if (metas.length) {
+    html += '<table class="w-full text-left border-collapse text-xs mt-2"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200"><th class="py-2 px-2">生效日期</th><th class="py-2 px-2">渠道</th><th class="py-2 px-2">備註</th></tr></thead><tbody>';
+    metas.forEach(function (c) {
+      html += '<tr class="border-b border-slate-100"><td class="py-2 px-2">' + esc(c.effectiveDate || '') + '</td><td class="py-2 px-2">' + esc(c.channel || '') + '</td><td class="py-2 px-2">' + esc(c.note || '') + '</td></tr>';
+    });
+    html += '</tbody></table>';
+  }
+  if (files.length) {
+    html += '<ul class="text-xs text-slate-600 mt-2 space-y-1">' + files.map(function (f) {
+      return '<li>' + esc(f.fileName) + '（' + esc(f.mimeType || '') + '，' + fmt(f.size) + ' bytes）' +
+        ' <button type="button" class="text-indigo-600 hover:underline" data-contract-download="' + esc(f.fileId) + '">下載</button>' +
+        ' <button type="button" class="text-rose-600 hover:underline" data-contract-delete="' + esc(f.fileId) + '">刪除</button></li>';
+    }).join('') + '</ul>';
+  }
+  html += '<p class="text-sm mt-3"><label class="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-medium rounded-xl cursor-pointer transition">上傳合約正本（PDF／Word／相片）<input type="file" id="contract-upload" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" class="hidden"></label> ' +
+    '<label class="text-sm">生效日期 <input type="date" id="contract-effective" class="px-2 py-1.5 border border-slate-300 rounded-lg text-sm"></label> ' +
+    '<label class="text-sm">渠道 <select id="contract-channel" class="px-2 py-1.5 border border-slate-300 rounded-lg text-sm"><option value="online">網上</option><option value="inperson">實體</option><option value="fixed">固定項目</option></select></label> ' +
+    '<span class="text-xs text-slate-500" id="contract-upload-status"></span></p>' +
+    '<p class="text-xs text-slate-500">上傳相片唔會自動讀出資料：身份證、銀行戶口、MPF 一律唔會由上傳檔案抽出；科目／分成等資料由 HR 喺介面人手核對後先寫入。</p>';
+  html += '<p class="mt-3"><button type="button" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition" id="copy-split-btn">抄返其他老師嘅分成（去「其他課程」加規則）</button></p>';
+  html += '</div>';
+  box.innerHTML = html;
+
+  $('priv-save').addEventListener('click', function () {
+    var fields = {};
+    box.querySelectorAll('[data-priv-field]').forEach(function (inp) {
+      fields[inp.getAttribute('data-priv-field')] = inp.value;
+    });
+    var st = $('priv-save-status');
+    if (st) st.textContent = '儲存緊…';
+    api('saveTeachersPrivate', { teacherId: t.id, fields: fields }).then(function (res) {
+      if (st) st.textContent = '已儲存欄位：' + (res.updatedFields || []).join('、') + '（值唔記入改動記錄）。';
+    }).catch(function (e) {
+      if (st) st.textContent = '儲存失敗：' + e.message;
+    });
+  });
+
+  var statusBtn = $('teacher-status-toggle');
+  if (statusBtn) statusBtn.addEventListener('click', function () {
+    var newStatus = t.status === 'active' ? 'resigned' : 'active';
+    if (!confirm(newStatus === 'resigned'
+      ? '確定將 ' + t.payslipName + ' 標記為已離職？之後唔會計薪、唔出糧單（歷史糧單保留）。'
+      : '確定將 ' + t.payslipName + ' 恢復為在職？')) return;
+    var st = $('teacher-status');
+    if (st) st.textContent = '改緊狀態…';
+    api('setTeacherStatus', { tutorId: t.id, status: newStatus }).then(function (res) {
+      if (st) st.textContent = '已改為' + (res.status === 'active' ? '在職' : '已離職') + '。';
+      (teachersCache.teachers || []).forEach(function (x) { if (x.id === t.id) x.status = res.status; });
+      t.status = res.status;
+      loadTeacherDetail(t.id);
+      filterTeachers();
+    }).catch(function (e) {
+      if (st) st.textContent = '改狀態失敗：' + e.message;
+    });
+  });
+
+  var rateSaveBtn = $('teacher-rate-save');
+  if (rateSaveBtn) rateSaveBtn.addEventListener('click', function () {
+    var inp = $('teacher-rate-input');
+    var val = inp ? Number(inp.value) : NaN;
+    var st = $('teacher-rate-status');
+    if (!isFinite(val) || val <= 0) {
+      if (st) st.textContent = '費率要係正數（例如 300）。';
+      return;
+    }
+    if (val === Number(t.fixedLessonRate)) {
+      if (st) st.textContent = '費率無變，唔使儲存。';
+      return;
+    }
+    if (!confirm('確定將 ' + t.payslipName + ' 嘅固定堂費由 $' + t.fixedLessonRate + ' 改為 $' + val +
+      '／堂？只影響之後計嘅月份，已鎖定／已入表嘅月份唔會自動重計。')) return;
+    if (st) st.textContent = '儲存緊…';
+    api('setTeacherRate', { tutorId: t.id, fixedLessonRate: val }).then(function (res) {
+      if (st) st.textContent = '已儲存：固定堂費 $' + res.fixedLessonRate + '／堂' +
+        (res.rulesSynced ? '（同步更新 ' + res.rulesSynced + ' 條固定金額規則）' : '') + '。只影響之後計嘅月份。';
+      var cur = $('teacher-rate-current');
+      if (cur) cur.textContent = '而家 $' + res.fixedLessonRate + '／堂。';
+      (teachersCache.teachers || []).forEach(function (x) { if (x.id === t.id) x.fixedLessonRate = res.fixedLessonRate; });
+      t.fixedLessonRate = res.fixedLessonRate;
+      if (t.payslipName === 'Sanko Tsang' || t.id === 'sanko-tsang') sankoRateLive = res.fixedLessonRate;
+    }).catch(function (e) {
+      if (st) st.textContent = '儲存失敗：' + e.message;
+    });
+  });
+
+  var cu = $('contract-upload');
+  if (cu) cu.addEventListener('change', function () {
+    var f = cu.files && cu.files[0];
+    if (!f) return;
+    var st = $('contract-upload-status');
+    if (st) st.textContent = '上傳緊…';
+    readFileAsBase64(f).then(function (b64) {
+      return api('contracts', {
+        op: 'upload', teacher: t.payslipName, fileName: f.name,
+        mimeType: f.type || 'application/octet-stream', contentBase64: b64,
+        channel: $('contract-channel').value,
+        effectiveDate: $('contract-effective').value || null
+      });
+    }).then(function () {
+      if (st) st.textContent = '已上傳。';
+      loadTeacherDetail(t.id);
+    }).catch(function (e) {
+      if (st) st.textContent = '上傳失敗：' + e.message;
+    });
+  });
+  box.querySelectorAll('[data-contract-download]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      api('contracts', { op: 'download', teacher: t.payslipName, fileId: b.getAttribute('data-contract-download') })
+        .then(function (res) { window.open(res.downloadUrl, '_blank'); })
+        .catch(function (e) { alert('下載失敗：' + e.message); });
+    });
+  });
+  box.querySelectorAll('[data-contract-delete]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      if (!confirm('刪除呢份合約正本？')) return;
+      api('contracts', { op: 'delete', teacher: t.payslipName, fileId: b.getAttribute('data-contract-delete') })
+        .then(function () { loadTeacherDetail(t.id); })
+        .catch(function (e) { alert('刪除失敗：' + e.message); });
+    });
+  });
+  var csb = $('copy-split-btn');
+  if (csb) csb.addEventListener('click', function () { switchTab('courses'); });
+  refreshIcons();
+}
+
+// ---------------------------------------------------------------------------
+// §10. 新增分成規則 Modal — 經後端 upsertRule 即刻寫入 split-rules.json
+//      規則跟「導師 × 課程 × 學費」配對；無合約嘅話，之後上傳會顯示黃燈
+//      「無合約，人手確認」，HR 確認先入數。
+// ---------------------------------------------------------------------------
+var modalRuleTeacherId = null;
+
+function openRuleModal(teacherId) {
+  modalRuleTeacherId = teacherId || null;
+  var teachers = (teachersCache && teachersCache.teachers) || [];
+  var t = teacherId ? teachers.filter(function (x) { return x.id === teacherId; })[0] : null;
+  $('modalTitle').textContent = t ? '新增分成規則：' + t.payslipName : '新增分成規則';
+  $('modalBody').innerHTML =
+    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">' +
+    '<div><label class="block text-xs font-semibold text-slate-700 mb-1">老師 *</label>' +
+    '<select id="rm-teacher" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">' +
+    teachers.map(function (x) { return '<option value="' + esc(x.id) + '"' + (t && x.id === t.id ? ' selected' : '') + '>' + esc(x.payslipName) + '</option>'; }).join('') +
+    '</select></div>' +
+    '<div><label class="block text-xs font-semibold text-slate-700 mb-1">課程名 *（照報表寫全名）</label>' +
+    '<input id="rm-course" type="text" placeholder="例如：English Mock-017-(P1 - P6)-HKD450/lesson" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></div>' +
+    '<div><label class="block text-xs font-semibold text-slate-700 mb-1">計法 *</label>' +
+    '<select id="rm-method" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">' +
+    '<option value="fixed-split">固定百分比分成</option>' +
+    '<option value="progressive">數學累進分成（≤15 堂 50%、16–35 堂 55%、≥36 堂 60%）</option>' +
+    '<option value="fixed-amount">固定每堂金額</option>' +
+    '<option value="hourly">時薪制</option>' +
+    '</select></div>' +
+    '<div><label class="block text-xs font-semibold text-slate-700 mb-1">數值 *（分成填 %，例如 60；固定／時薪填金額）</label>' +
+    '<input id="rm-value" type="number" min="0" step="1" value="60" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></div>' +
+    '<div><label class="block text-xs font-semibold text-slate-700 mb-1">每堂學費（HKD，可留空由報表攞）</label>' +
+    '<input id="rm-fee" type="number" min="0" step="1" placeholder="例如 450" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></div>' +
+    '<div><label class="block text-xs font-semibold text-slate-700 mb-1">生效月份</label>' +
+    '<input id="rm-effective" type="month" value="' + esc(state.payPeriod || todayMonth()) + '" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></div>' +
+    '<div class="flex items-center gap-4">' +
+    '<label class="inline-flex items-center gap-1.5 text-xs text-slate-700"><input id="rm-contract" type="checkbox" checked class="rounded border-slate-300 text-indigo-600"> 有合約</label>' +
+    '<label class="inline-flex items-center gap-1.5 text-xs text-slate-700"><input id="rm-maths" type="checkbox" class="rounded border-slate-300 text-indigo-600"> 計入數學累計</label>' +
+    '</div></div>' +
+    '<div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">' +
+    '<div class="text-xs font-semibold text-slate-600">一鍵套用合約範本（再按實際課程名微調）：</div>' +
+    '<div class="flex flex-wrap gap-2">' +
+    '<button type="button" data-tpl="sophia" class="tpl-btn px-2.5 py-1 text-xs bg-white border border-slate-300 hover:border-indigo-500 rounded-lg font-medium">Sophia 網上合約（固定 60%）</button>' +
+    '<button type="button" data-tpl="leo" class="tpl-btn px-2.5 py-1 text-xs bg-white border border-slate-300 hover:border-indigo-500 rounded-lg font-medium">Leo 數學累進＋按年級時薪</button>' +
+    '<button type="button" data-tpl="fixed_lesson" class="tpl-btn px-2.5 py-1 text-xs bg-white border border-slate-300 hover:border-indigo-500 rounded-lg font-medium">固定每堂（$300/堂）</button>' +
+    '</div></div>' +
+    '<p class="text-xs text-slate-500">寫入後下個月上傳報表會自動用新規則計。無合約嘅規則，上傳嗰陣會顯示黃燈「無合約，人手確認」，HR 確認先入數。</p>' +
+    '<p class="text-xs font-medium text-rose-600" id="rm-status"></p>';
+  document.querySelectorAll('#modalBody .tpl-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var tpl = btn.getAttribute('data-tpl');
+      if (tpl === 'sophia') {
+        $('rm-method').value = 'fixed-split'; $('rm-value').value = 60;
+        $('rm-contract').checked = true; $('rm-maths').checked = false;
+      } else if (tpl === 'leo') {
+        $('rm-method').value = 'progressive'; $('rm-value').value = '';
+        $('rm-contract').checked = true; $('rm-maths').checked = true;
+      } else if (tpl === 'fixed_lesson') {
+        $('rm-method').value = 'fixed-amount'; $('rm-value').value = 300;
+        $('rm-contract').checked = false; $('rm-maths').checked = false;
+      }
+      showToast('已套用範本，請核對課程名同數值。');
+    });
+  });
+  $('tutorModal').classList.remove('hidden');
+  refreshIcons();
+}
+
+function closeRuleModal() {
+  $('tutorModal').classList.add('hidden');
+}
+
+function saveRuleModal() {
+  var teacherSel = $('rm-teacher');
+  var teacherId = teacherSel ? teacherSel.value : null;
+  var teachers = (teachersCache && teachersCache.teachers) || [];
+  var t = teachers.filter(function (x) { return x.id === teacherId; })[0];
+  var course = ($('rm-course').value || '').trim();
+  var method = $('rm-method').value;
+  var value = Number($('rm-value').value);
+  var fee = $('rm-fee').value === '' ? null : Number($('rm-fee').value);
+  var effective = $('rm-effective').value || (state.payPeriod || todayMonth());
+  var hasContract = $('rm-contract').checked;
+  var countsMaths = $('rm-maths').checked;
+  var st = $('rm-status');
+  if (!t) { if (st) st.textContent = '請揀老師。'; return; }
+  if (!course) { if (st) st.textContent = '請填課程名（照報表寫全名）。'; return; }
+  if (method !== 'progressive' && (!isFinite(value) || value <= 0)) { if (st) st.textContent = '請填正確數值。'; return; }
+  var rule = {
+    tutor: t.payslipName, course: course,
+    feePerLesson: fee, packageLessons: null,
+    kind: method === 'fixed-split' ? 'fixed-split' : (method === 'progressive' ? 'progressive' : (method === 'fixed-amount' ? 'fixed-amount' : 'hourly')),
+    channel: 'online', effectiveFrom: effective,
+    hasContract: hasContract, countsTowardMaths: countsMaths ? 1 : 0,
+    note: '由 App「導師合約與分成」登記' + (hasContract ? '' : '（無合約，人手確認）')
+  };
+  if (method === 'fixed-split') rule.fixedSplit = value / 100;
+  if (method === 'progressive') rule.tiers = [{ upTo: 15, split: 0.5 }, { upTo: 35, split: 0.55 }, { upTo: null, split: 0.6 }];
+  if (method === 'fixed-amount') rule.fixedAmount = value;
+  if (method === 'hourly') rule.hourlyRate = value;
+  if (st) st.textContent = '寫入規則檔緊…';
+  api('upsertRule', { rule: rule }).then(function (res) {
+    showToast('已寫入規則檔：' + course + ' × ' + t.payslipName + '（appRuleId ' + res.appRuleId + '）。');
+    closeRuleModal();
+  }).catch(function (e) {
+    if (st) st.textContent = '寫入失敗：' + e.message;
   });
 }
 
 // ---------------------------------------------------------------------------
-// §8. CG & DRAWING 頁（只限 HR）— getCg ＋ upload（cg／drawing）
+// §11. 中文糧單預覽與列印 — 經後端 payslip 攞安全行，
+//      糧單只印課程名、節數、該科總額、同總報酬。
+//      學費／手續費／分成絕對唔會印喺糧單。
+//      出糧日期 = 下個月 7 號。
 // ---------------------------------------------------------------------------
-function renderCg() {
-  var v = viewEl(
-    '<h2>CG & DRAWING</h2>' +
-    '<p class="note">只限 HR 睇。CG 同 DRAWING 係兩個獨立項目，分開計、分開行，唔混埋一齊。計入全年總數，唔出糧單。CG 行用「CG」，DRAWING 行用「Jenny Yeung」。</p>' +
-    monthPickerHtml(todayMonth()) +
-    '<div id="cg-body">' + viewLoading() + '</div>'
-  );
-  function load() {
-    var m = $('month-input').value;
-    if (isValidMonth(m)) loadCg(m);
-  }
-  $('month-load').addEventListener('click', load);
-  $('month-input').addEventListener('change', load);
-  load();
+function payDateForMonth(month) {
+  var y = parseInt(month.slice(0, 4), 10);
+  var m = parseInt(month.slice(5, 7), 10);
+  m += 1;
+  if (m > 12) { m = 1; y += 1; }
+  return y + '-' + String(m).padStart(2, '0') + '-07';
 }
 
-function loadCg(month) {
-  var body = $('cg-body');
+function renderPayslips() {
+  var sec = tabEl('payslips');
+  if (!sec) return;
+  var month = state.payPeriod || todayMonth();
+  sec.innerHTML = viewLoading('載入 ' + monthLabel(month) + ' 糧單…');
+  loadMonthData(month).then(function (data) {
+    renderPayslipsBody(data);
+  }).catch(function (e) {
+    if (e.code === 'month-not-found') {
+      sec.innerHTML = '<div class="bg-amber-50 border border-amber-200 rounded-2xl p-5 shadow-sm"><h2 class="text-base font-bold text-amber-900">' + esc(monthLabel(month)) + ' 未有課堂紀錄。</h2><p class="text-sm text-amber-800 mt-1">請先去「總覽與匯入」上傳報表。</p></div>';
+    } else {
+      sec.innerHTML = viewError(e.message);
+    }
+  });
+}
+
+function renderPayslipsBody(data) {
+  var sec = tabEl('payslips');
+  if (!sec) return;
+  var tutors = (data.tutors || []).slice().sort(function (a, b) { return a.formalName.localeCompare(b.formalName); });
+  var first = tutors.filter(function (t) { return (t.totalInt || 0) > 0; })[0] || tutors[0];
+  state.payslipTeacher = state.payslipTeacher || (first ? first.formalName : '');
+  var html = '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="printer" class="w-5 h-5 text-indigo-600"></i> 中文糧單預覽與列印</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">糧單只顯示課程名、節數、該科總額同總報酬。$0 嘅老師一樣會出 $0 糧單。</p>' +
+    '<div class="flex flex-col sm:flex-row gap-3 mt-4">' +
+    '<div class="flex-1"><label class="block text-xs font-semibold text-slate-700 mb-1">選擇導師</label>' +
+    '<select id="payslipTeacherSelect" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">' +
+    tutors.map(function (t) {
+      return '<option value="' + esc(t.formalName) + '"' + (t.formalName === state.payslipTeacher ? ' selected' : '') + '>' +
+        esc(t.formalName) + '（' + money(t.totalInt) + '）</option>';
+    }).join('') +
+    '</select></div></div>' +
+    '<div class="flex flex-wrap gap-2 mt-4">' +
+    '<button type="button" id="btnPrintSingle" class="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition"><i data-lucide="printer" class="w-4 h-4"></i> 列印呢張糧單</button>' +
+    '<button type="button" id="btnPrintAll" class="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">列印全部糧單</button>' +
+    '</div>' +
+    (session.role === 'HR'
+      ? '<div class="mt-4 border-t border-slate-100 pt-4"><label class="block text-xs font-semibold text-slate-700 mb-1">上載糧單 PDF 去 Drive（HR）</label>' +
+        '<p class="text-xs text-slate-500 mb-2">先用瀏覽器「列印 → 儲存為 PDF」印出糧單，再喺呢度揀返個 PDF 檔案，系統會上傳去指定 Drive 資料夾「AI 糧單&amp; APP」入面嘅 payslips／' + esc(state.payPeriod || '') + '／。檔名：月份_老師名_支付員工薪金單據.pdf。</p>' +
+        '<label class="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl cursor-pointer transition">揀 PDF 檔案<input type="file" id="payslipPdfFile" accept=".pdf" class="hidden"></label> ' +
+        '<span class="text-xs text-slate-500" id="payslipPdfStatus"></span></div>'
+      : '') +
+    '</div>' +
+    '<div id="payslipPreview"></div>';
+  sec.innerHTML = html;
+  $('payslipTeacherSelect').addEventListener('change', function (e) {
+    state.payslipTeacher = e.target.value;
+    renderPayslipPreview();
+  });
+  $('btnPrintSingle').addEventListener('click', printSinglePayslip);
+  $('btnPrintAll').addEventListener('click', printAllPayslips);
+  var pdfFile = $('payslipPdfFile');
+  if (pdfFile) pdfFile.addEventListener('change', function () {
+    var f = pdfFile.files && pdfFile.files[0];
+    if (!f) return;
+    var st = $('payslipPdfStatus');
+    if (st) st.textContent = '上傳緊…';
+    readFileAsBase64(f).then(function (b64) {
+      return api('uploadPayslipPdf', { month: state.payPeriod, teacher: state.payslipTeacher, contentBase64: b64 });
+    }).then(function (res) {
+      if (st) st.textContent = '已上傳：' + res.fileName + '。';
+      showToast('糧單 PDF 已上傳去 Drive。');
+    }).catch(function (e) {
+      if (st) st.textContent = '上傳失敗：' + e.message;
+    });
+  });
+  renderPayslipPreview();
+  refreshIcons();
+}
+
+function payslipPaperHtml(p) {
+  var payDate = payDateForMonth(p.month);
+  var html = '<div class="payslip-paper">' +
+    '<div class="text-center border-b-2 border-slate-900 pb-3 mb-4">' +
+    '<div class="text-lg font-bold">' + esc(p.company || 'Think.Math Group Limited') + '</div>' +
+    '<div class="text-xs text-slate-600">電話：' + esc(p.phone || '31089955') + '</div>' +
+    '<div class="text-base font-bold mt-2">支付員工薪金單據</div></div>' +
+    '<table class="w-full text-sm mb-4"><tbody>' +
+    '<tr><td class="py-1 pr-2 font-medium text-slate-600 w-28">員工姓名</td><td class="py-1">' + esc(p.teacher) + '</td>' +
+    '<td class="py-1 pr-2 font-medium text-slate-600 w-28">職位</td><td class="py-1">' + esc(p.position || '') + '</td></tr>' +
+    '<tr><td class="py-1 pr-2 font-medium text-slate-600">入職日期</td><td class="py-1">' + esc(p.joinDate || '—') + '</td>' +
+    '<td class="py-1 pr-2 font-medium text-slate-600">薪金月份</td><td class="py-1">' + esc(p.payPeriod || p.month) + '</td></tr>' +
+    '<tr><td class="py-1 pr-2 font-medium text-slate-600">出糧日期</td><td class="py-1">' + esc(payDate) + '</td>' +
+    '<td class="py-1 pr-2 font-medium text-slate-600">狀態</td><td class="py-1">' + (p.locked ? '已鎖定' : '草稿') + '</td></tr>' +
+    '</tbody></table>' +
+    '<table class="w-full text-sm border-collapse"><thead><tr class="border-b-2 border-slate-900">' +
+    '<th class="text-left py-2">課程</th><th class="text-right py-2">節數</th><th class="text-right py-2">該科總額</th></tr></thead><tbody>';
+  (p.lines || []).forEach(function (l) {
+    html += '<tr class="border-b border-slate-200"><td class="py-2">' + esc(l.course) + '</td>' +
+      '<td class="py-2 text-right">' + fmt(l.lessons) + (l.hours ? '（' + fmt(l.hours, 2) + ' 小時）' : '') + '</td>' +
+      '<td class="py-2 text-right">' + money1(l.subtotal1dp) + '</td></tr>';
+  });
+  if (!(p.lines || []).length) {
+    html += '<tr class="border-b border-slate-200"><td class="py-2 text-slate-500" colspan="3">本月無課堂紀錄。</td><td class="py-2"></td><td class="py-2"></td></tr>';
+  }
+  html += '</tbody><tfoot><tr><td class="py-3 font-bold" colspan="2">總報酬</td>' +
+    '<td class="py-3 text-right font-bold text-lg">' + money(p.totalInt) + '</td></tr></tfoot></table>' +
+    '<p class="text-xs text-slate-500 mt-4">本糧單只列課程名、節數、該科總額同總報酬。</p>' +
+    '</div>';
+  return html;
+}
+
+function renderPayslipPreview() {
+  var box = $('payslipPreview');
+  if (!box) return;
+  var teacher = state.payslipTeacher;
+  if (!teacher) { box.innerHTML = ''; return; }
+  box.innerHTML = viewLoading('載入 ' + teacher + ' 嘅糧單…');
+  api('payslip', { month: state.payPeriod, teacher: teacher }).then(function (p) {
+    box.innerHTML = payslipPaperHtml(p);
+  }).catch(function (e) {
+    box.innerHTML = viewError(e.message);
+  });
+}
+
+function printSinglePayslip() {
+  var teacher = state.payslipTeacher;
+  if (!teacher) return;
+  api('payslip', { month: state.payPeriod, teacher: teacher }).then(function (p) {
+    $('print-area').innerHTML = payslipPaperHtml(p);
+    window.print();
+  }).catch(function (e) { showToast('列印失敗：' + e.message); });
+}
+
+function printAllPayslips() {
+  var month = state.payPeriod;
+  loadMonthData(month).then(function (data) {
+    var tutors = (data.tutors || []).map(function (t) { return t.formalName; }).sort();
+    var papers = [];
+    var chain = Promise.resolve();
+    tutors.forEach(function (name) {
+      chain = chain.then(function () {
+        return api('payslip', { month: month, teacher: name }).then(function (p) {
+          papers.push(payslipPaperHtml(p));
+        });
+      });
+    });
+    return chain.then(function () {
+      $('print-area').innerHTML = papers.join('<div style="page-break-after: always;"></div>');
+      window.print();
+    });
+  }).catch(function (e) { showToast('列印失敗：' + e.message); });
+}
+
+// ---------------------------------------------------------------------------
+// §12. 年度薪金總表 & IR56M — 經後端 annual；
+//      全年總數只計 ONLINE＋CG＋DRAWING，實體唔計。
+// ---------------------------------------------------------------------------
+var IR56M_FIELD_LABELS = {
+  hkid: '身份證號碼', sex: '性別', maritalStatus: '婚姻狀況',
+  spouseName: '配偶姓名', spouseId: '配偶身份證／護照號碼'
+};
+
+function renderAnnual() {
+  var sec = tabEl('annual');
+  if (!sec) return;
+  var year = state.fiscalYear || '2026-27';
+  sec.innerHTML =
+    '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">' +
+    '<div><h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="landmark" class="w-5 h-5 text-indigo-600"></i> 年度薪金總表 &amp; IR56M</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">全年總數只計 ONLINE＋CG＋DRAWING，實體唔計。CG 用「CG」呢個名；DRAWING 用「Jenny Yeung」呢個老師名。</p></div>' +
+    '<label class="text-xs font-semibold text-slate-700 flex items-center gap-2">財政年度 <input id="fiscalYearInput" type="text" value="' + esc(year) + '" class="w-24 px-2 py-1.5 border border-slate-300 rounded-lg text-sm"></label>' +
+    '</div>' +
+    '<div id="annualBody"></div>';
+  $('fiscalYearInput').addEventListener('change', function (e) {
+    state.fiscalYear = e.target.value.trim() || '2026-27';
+    renderAnnualBody();
+  });
+  renderAnnualBody();
+  refreshIcons();
+}
+
+function renderAnnualBody() {
+  var body = $('annualBody');
   if (!body) return;
-  body.innerHTML = viewLoading('載入 ' + monthLabel(month) + ' CG & DRAWING…');
-  api('getCg', { month: month }).then(function (data) {
-    renderCgBody(data);
+  var year = state.fiscalYear || '2026-27';
+  body.innerHTML = viewLoading('載入 ' + year + ' 年度總表…');
+  var annualP = api('annual', { year: year });
+  var logP = session.role === 'HR' ? api('getChangeLog', {}).catch(function () { return { entries: [], total: 0 }; }) : Promise.resolve(null);
+  Promise.all([annualP, logP]).then(function (res) {
+    var a = res[0];
+    var log = res[1];
+    var months = [];
+    for (var m = 4; m <= 12; m++) months.push('2026-' + String(m).padStart(2, '0'));
+    for (var m2 = 1; m2 <= 3; m2++) months.push('2027-' + String(m2).padStart(2, '0'));
+    var html = '';
+    if (a.totalsMismatch || a.grandTotal !== a.grandTotalCheck) {
+      html += '<div class="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-sm text-rose-800">年度總數校驗唔吻合：行總和 ' + money(a.grandTotalCheck) + '，年度總數 ' + money(a.grandTotal) + '。請 HR 核對。</div>';
+    }
+    html += '<div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"><div class="overflow-x-auto">' +
+      '<table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+      '<th class="py-2.5 px-3 sticky left-0 bg-slate-50">導師</th>' +
+      months.map(function (mk) { return '<th class="py-2.5 px-3 text-right">' + mk.slice(5) + '月</th>'; }).join('') +
+      '<th class="py-2.5 px-3 text-right">合共</th><th class="py-2.5 px-3 text-right">對比上年度</th></tr></thead><tbody>';
+    (a.rows || []).forEach(function (r) {
+      html += '<tr class="border-b border-slate-100 hover:bg-slate-50/60"><td class="py-2.5 px-3 sticky left-0 bg-white font-medium text-slate-800">' + esc(r.teacher) + '</td>';
+      months.forEach(function (mk) {
+        var v = (r.months || {})[mk];
+        html += '<td class="py-2.5 px-3 text-right">' + (v ? money(v) : '—') + '</td>';
+      });
+      html += '<td class="py-2.5 px-3 text-right font-bold text-indigo-700">' + money(r.total) + '</td>';
+      if (r.baselineTotal != null) {
+        var diffTxt = (r.diff >= 0 ? '+' : '') + money(r.diff) + (r.diffPct != null ? '（' + (r.diffPct >= 0 ? '+' : '') + r.diffPct + '%）' : '');
+        html += '<td class="py-2.5 px-3 text-right ' + (r.diff >= 0 ? 'text-emerald-600' : 'text-rose-600') + '">' + diffTxt + '</td>';
+      } else {
+        html += '<td class="py-2.5 px-3 text-right text-slate-400">—</td>';
+      }
+      html += '</tr>';
+    });
+    html += '<tr class="bg-slate-50 font-bold border-t-2 border-slate-300"><td class="py-2.5 px-3 sticky left-0 bg-slate-50">月總數</td>';
+    months.forEach(function (mk) {
+      var v = (a.monthlyTotals || {})[mk];
+      html += '<td class="py-2.5 px-3 text-right">' + (v ? money(v) : '—') + '</td>';
+    });
+    html += '<td class="py-2.5 px-3 text-right text-indigo-700">' + money(a.grandTotal) + '</td><td class="py-2.5 px-3"></td></tr>';
+    html += '</tbody></table></div>' +
+      '<p class="px-5 py-3 text-xs text-slate-500">' + esc(a.scope || '') + '　' + esc(a.sourceRule || '') +
+      (a.highestMonth ? '　最高月份：' + esc(a.highestMonth) + '（' + money((a.monthlyTotals || {})[a.highestMonth]) + '）' : '') +
+      (a.lowestMonth ? '；最低月份：' + esc(a.lowestMonth) + '（' + money((a.monthlyTotals || {})[a.lowestMonth]) + '）' : '') + '。</p></div>';
+
+    // IR56M
+    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold text-slate-900 flex items-center gap-2"><i data-lucide="file-text" class="w-4 h-4 text-indigo-600"></i> IR56M 報稅資料</h3>' +
+      '<p class="text-xs text-slate-500 mt-1">僱主檔案號碼：' + (a.employerFileNoSet ? '已設定（喺公司設定入一次）' : '未設定 — 請 HR 喺公司設定入一次僱主檔案號碼。') + ' 每位老師嘅性別、婚姻狀況、配偶資料喺老師主檔入一次，IR56M 會自動填入。</p>';
+    var missing = a.missingIr56m || [];
+    if (!missing.length) {
+      html += '<p class="text-sm text-emerald-600 font-medium mt-3">全部在職老師嘅 IR56M 資料已齊。</p>';
+    } else {
+      html += '<ul class="mt-3 text-xs text-slate-600 space-y-1">' + missing.map(function (x) {
+        return '<li><span class="font-medium text-slate-800">' + esc(x.teacher) + '</span> 欠：' +
+          x.missing.map(function (f) { return esc(IR56M_FIELD_LABELS[f] || f); }).join('、') + '</li>';
+      }).join('') + '</ul>';
+    }
+    html += '</div>';
+
+    // 改數紀錄（HR）
+    if (log) {
+      html += '<div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"><div class="px-5 py-4 border-b border-slate-100"><h3 class="text-sm font-bold text-slate-900">改數紀錄（Audit Trail）</h3><p class="text-xs text-slate-500 mt-1">共 ' + fmt(log.total) + ' 筆；鎖定／解鎖／改數／上傳全部留記錄。</p></div>' +
+        '<div class="overflow-x-auto max-h-96 overflow-y-auto"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200"><th class="py-2 px-3">#</th><th class="py-2 px-3">時間</th><th class="py-2 px-3">用戶</th><th class="py-2 px-3">動作</th><th class="py-2 px-3">內容</th></tr></thead><tbody>';
+      (log.entries || []).forEach(function (e) {
+        html += '<tr class="border-b border-slate-100"><td class="py-2 px-3">' + esc(String(e.id != null ? e.id : '')) + '</td>' +
+          '<td class="py-2 px-3 whitespace-nowrap">' + esc(e.at || '') + '</td>' +
+          '<td class="py-2 px-3">' + esc(e.by || '') + '</td>' +
+          '<td class="py-2 px-3">' + esc(e.action || '') + '</td>' +
+          '<td class="py-2 px-3">' + esc(e.detail || '') + '</td></tr>';
+      });
+      html += '</tbody></table></div></div>';
+    }
+    body.innerHTML = html;
+    refreshIcons();
   }).catch(function (e) {
     body.innerHTML = viewError(e.message);
   });
 }
 
-function renderCgBody(data) {
-  var body = $('cg-body');
-  if (!body) return;
-  var html = '';
-  var recs = data.records || [];
-  if (!recs.length) {
-    html += '<div class="alert warn"><strong>' + esc(monthLabel(data.month)) + ' 未有 CG／DRAWING 紀錄。</strong>' +
-      '<p>請去「上傳上堂記錄」上傳 EnrollmentDetail_Report（CG／DRAWING）。</p></div>';
-  }
-  html += '<table class="tbl"><thead><tr><th>項目</th><th>人次</th><th>學生學費</th><th>分成</th>' +
-    '<th>老師金額</th><th>扣堂</th><th>來源</th><th>警告</th></tr></thead><tbody>';
-  recs.forEach(function (r) {
-    var amt = r.authoritativeAmount != null ? r.authoritativeAmount : r.teacherAmount;
-    html += '<tr><td>' + esc(r.project === 'CG' ? 'CG' : 'DRAWING（Jenny Yeung）') + '</td>' +
-      '<td class="num">' + fmt(r.presentCount) + '</td>' +
-      '<td class="num">' + money2(r.studentFees) + '</td>' +
-      '<td class="num">' + Math.round((r.teacherSplit || 0) * 100) + '%</td>' +
-      '<td class="num"><strong>' + money2(amt) + '</strong></td>' +
-      '<td class="num">' + fmt(r.deductionLessons || 0) + ' 堂</td>' +
-      '<td>' + esc(r.authoritativeSource === 'invoice' ? '發票' + (r.invoiceNumber ? ' ' + r.invoiceNumber : '') : 'Enrollment（未有發票）') + '</td>' +
-      '<td>' + (r.warning ? '<span class="badge bad">' + esc(r.warning) + '</span>' : '—') + '</td></tr>';
-  });
-  html += '</tbody></table>';
+// ---------------------------------------------------------------------------
+// §13. Google Drive & Muse 自動化 — 真後端，唔使手動貼 script。
+// ---------------------------------------------------------------------------
+var MUSE_SOP_TEXT = '每月出糧 SOP（Muse 專用提示）：\n' +
+  '1. 上傳本月 TP 匯出＋EnrollmentDetail_Report（總覽頁「每月上傳上堂記錄」）。\n' +
+  '2. 核對紅燈（搵唔到分成規則會成批停）同黃燈（無合約課程要 HR 確認）。\n' +
+  '3. 計糧預覽，逐科小計去小數一位、總數去整數；對數無誤先「完成計糧」鎖定月份。\n' +
+  '4. 列印糧單（每人一張，$0 照出），印做 PDF 上傳去 Drive payslips／月份／。\n' +
+  '5. 年度總表自動計 ONLINE＋CG＋DRAWING（實體唔計）；CG 以 Wing Man 發票為準。\n' +
+  '6. IR56M 資料欠邊位，喺老師資料頁補返。';
 
-  // 學費表（可改；撳「儲存學費表」即刻寫入數據庫，下次上傳 CG 報表直接用新價計）。
-  var fees = data.courseFees || [];
-  html += '<div class="actions"><h3>學費表（CG）</h3>' +
-    '<p class="note">學費可以改（例如 Chi Regular $340 → $320）。撳「儲存學費表」即刻寫入數據庫，下次上傳 CG 報表嗰陣直接用新價計，唔使再靠上傳嗰陣先改。</p>' +
-    '<table class="tbl small"><thead><tr><th>課程</th><th>每堂學費</th><th>備註</th></tr></thead><tbody>';
-  fees.forEach(function (f, i) {
-    html += '<tr><td>' + esc(f.courseName) + '</td>' +
-      '<td><input type="number" min="0" step="1" class="fee-input" data-fee-idx="' + i + '" value="' + esc(f.fee) + '"></td>' +
-      '<td>' + esc(f.note || '') + '</td></tr>';
+function renderAutomation() {
+  var sec = tabEl('automation');
+  if (!sec) return;
+  sec.innerHTML =
+    '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="cloud-upload" class="w-5 h-5 text-indigo-600"></i> Google Drive &amp; Muse 自動化</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">呢個 App 已經接駁咗後端，唔使手動貼 Apps Script code，唔使人手搬檔案。</p>' +
+    '<div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-4">' +
+    '<div class="p-3.5 rounded-xl border bg-emerald-50 border-emerald-200"><div class="text-xs font-semibold text-emerald-800">糧單自動上傳 Drive</div><div class="text-xs mt-1 text-emerald-700">列印糧單後揀 PDF 上傳，系統自動存入指定 Drive 資料夾「AI 糧單&amp; APP」入面嘅 payslips／月份／，檔名：月份_老師名_支付員工薪金單據.pdf。老師只收 PDF。</div></div>' +
+    '<div class="p-3.5 rounded-xl border bg-slate-50 border-slate-200"><div class="text-xs font-semibold text-slate-800">每月計糧自動寫入年度總表</div><div class="text-xs mt-1 text-slate-600">計完糧，年度總表嗰個月嗰格會自動更新；全年總數只計 ONLINE＋CG＋DRAWING。</div></div>' +
+    '<div class="p-3.5 rounded-xl border bg-slate-50 border-slate-200"><div class="text-xs font-semibold text-slate-800">改數自動留記錄</div><div class="text-xs mt-1 text-slate-600">鎖定／解鎖／改數／上傳全部寫入改數紀錄，喺「年度薪金總表 &amp; IR56M」頁睇到。</div></div>' +
+    '</div></div>' +
+    '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<div class="flex items-center justify-between gap-3"><h3 class="text-sm font-bold text-slate-900">Muse 每月出糧 SOP（參考文字）</h3>' +
+    '<button type="button" id="btnCopySop" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium rounded-lg transition"><i data-lucide="copy" class="w-3.5 h-3.5"></i> 複製 SOP</button></div>' +
+    '<pre id="sopText" class="mt-3 whitespace-pre-wrap text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3 font-mono">' + esc(MUSE_SOP_TEXT) + '</pre>' +
+    '<p class="text-xs text-slate-500 mt-2">注意：呢個 SOP 只係流程參考。計數、分成、糧單、Drive 上傳全部由呢個 App 嘅後端做，唔使另外貼任何 script。</p></div>';
+  $('btnCopySop').addEventListener('click', function () {
+    var txt = $('sopText').textContent;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { showToast('已複製 SOP。'); });
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = txt; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); showToast('已複製 SOP。'); } catch (e) { showToast('複製唔到，請手動複製。'); }
+      document.body.removeChild(ta);
+    }
   });
-  html += '</tbody></table>' +
-    '<button type="button" id="cg-fee-save" class="btn primary">儲存學費表</button> ' +
-    '<button type="button" id="cg-fee-export" class="btn">匯出學費表（CSV）</button> ' +
-    '<span class="status" id="cg-fee-status"></span></div>';
-
-  body.innerHTML = html;
-  var saveBtn = $('cg-fee-save');
-  if (saveBtn) saveBtn.addEventListener('click', function () {
-    var st = $('cg-fee-status');
-    var newFees = {};
-    var bad = null;
-    fees.forEach(function (f, i) {
-      var inp = document.querySelector('[data-fee-idx="' + i + '"]');
-      var v = inp ? Number(inp.value) : f.fee;
-      if (!isFinite(v) || v <= 0) bad = f.courseName;
-      else newFees[f.courseName] = v;
-    });
-    if (bad) { if (st) st.textContent = '儲存失敗：課程「' + bad + '」嘅學費要係正數。'; return; }
-    if (st) st.textContent = '儲存緊…';
-    api('setCgFees', { fees: newFees }).then(function (res) {
-      if (st) st.textContent = '已儲存學費表：' + (res.changed || []).join('；') + '。下次上傳 CG 報表會用新價。';
-      renderCg();
-    }).catch(function (e) {
-      if (st) st.textContent = '儲存失敗：' + e.message;
-    });
-  });
-  var expBtn = $('cg-fee-export');
-  if (expBtn) expBtn.addEventListener('click', function () {
-    var rows = [['課程', '每堂學費', '備註']];
-    fees.forEach(function (f, i) {
-      var inp = document.querySelector('[data-fee-idx="' + i + '"]');
-      rows.push([f.courseName, inp ? inp.value : f.fee, f.note || '']);
-    });
-    download(data.month + '_CG學費表.csv', toCsv(rows), 'text/csv;charset=utf-8');
-  });
+  refreshIcons();
 }
 
 // ---------------------------------------------------------------------------
-// §9. 上傳上堂記錄頁（只限 HR）— upload action
-//     前端先將試算表解析做行，後端逐行驗證＋計數。逐行計，唔跟報表尾行總數。
-//     TP 假行（公式複製）同空白行由前端解析嗰陣排除。
+// §14. CG & DRAWING（只限 HR）— getCg（當月）＋ annual（全年 CG／DRAWING 行）
+//      CG 60%，DRAWING 65%（Jenny Yeung），兩樣分開計，唔出糧單，計入全年總數。
+// ---------------------------------------------------------------------------
+function renderCg() {
+  var sec = tabEl('cg');
+  if (!sec) return;
+  var month = state.payPeriod || todayMonth();
+  sec.innerHTML =
+    '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="calculator" class="w-5 h-5 text-indigo-600"></i> CG &amp; DRAWING</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">CG 60%，DRAWING 65%（Jenny Yeung），兩樣分開計，唔出糧單，計入全年總數。CG 最正確總數以 Wing Man 發票為準；如果報表計出嚟嘅數同發票唔同，會顯示紅色警告。</p></div>' +
+    '<div id="cgBody"></div>';
+  var cgP = api('getCg', { month: month });
+  var annualP = api('annual', { year: state.fiscalYear || '2026-27' }).catch(function () { return null; });
+  Promise.all([cgP, annualP]).then(function (res) {
+    var cg = res[0];
+    var annual = res[1];
+    var records = cg.records || [];
+    var cgRec = records.filter(function (r) { return r.project === 'CG'; })[0];
+    var drRec = records.filter(function (r) { return r.project === 'DRAWING'; })[0];
+    var html = '<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">';
+    html += cgSummaryCard('CG', cgRec, '60%');
+    html += cgSummaryCard('DRAWING（Jenny Yeung）', drRec, '65%');
+    html += '</div>';
+    if (annual) {
+      var cgRow = (annual.rows || []).filter(function (r) { return r.teacher === 'CG'; })[0];
+      var drRow = (annual.rows || []).filter(function (r) { return r.teacher === 'Jenny Yeung'; })[0];
+      html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold text-slate-900">全年累計（' + esc(annual.fiscalYear) + '）</h3>' +
+        '<p class="text-sm text-slate-600 mt-1">CG 全年：' + money(cgRow ? cgRow.total : 0) + '　·　DRAWING（Jenny Yeung）全年：' + money(drRow ? drRow.total : 0) + '</p></div>';
+    }
+    html += '<div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"><div class="px-5 py-4 border-b border-slate-100"><h3 class="text-sm font-bold text-slate-900">' + esc(monthLabel(month)) + ' 紀錄</h3></div>';
+    if (!records.length) {
+      html += '<p class="px-5 py-4 text-sm text-slate-500">' + esc(cg.note || (month + ' 未有 CG／DRAWING 紀錄。')) + ' 每月上傳 EnrollmentDetail_Report 嗰陣，揀來源 CG／DRAWING 就會入到呢度。</p>';
+    } else {
+      html += '<div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+        '<th class="py-2.5 px-3">項目</th><th class="py-2.5 px-3 text-right">出席人數</th><th class="py-2.5 px-3 text-right">學費總額</th>' +
+        '<th class="py-2.5 px-3 text-right">老師金額</th><th class="py-2.5 px-3">發票</th><th class="py-2.5 px-3">備註／警告</th></tr></thead><tbody>';
+      records.forEach(function (r) {
+        html += '<tr class="border-b border-slate-100"><td class="py-2.5 px-3 font-medium text-slate-800">' + esc(r.project) + '</td>' +
+          '<td class="py-2.5 px-3 text-right">' + (r.presentCount != null ? fmt(r.presentCount) : '—') + '</td>' +
+          '<td class="py-2.5 px-3 text-right">' + (r.studentFees != null ? money(r.studentFees) : '—') + '</td>' +
+          '<td class="py-2.5 px-3 text-right font-bold text-indigo-700">' + money(r.authoritativeAmount != null ? r.authoritativeAmount : r.teacherAmount) + '</td>' +
+          '<td class="py-2.5 px-3">' + (r.invoiceNumber ? esc(r.invoiceNumber) + (r.verifiedByInvoice ? '（已核對）' : '') : '—') + '</td>' +
+          '<td class="py-2.5 px-3 ' + (r.warning ? 'text-rose-600 font-medium' : 'text-slate-500') + '">' + esc((r.warning ? r.warning + '　' : '') + (r.note || '')) + '</td></tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+    html += '</div>';
+    // CG 學費表（HR 可改）
+    var fees = cg.courseFees || [];
+    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold text-slate-900">CG 學費表（HR 可改）</h3>' +
+      '<p class="text-xs text-slate-500 mt-1">改完之後上傳嘅 CG 報表會用新學費計；已入表嘅月份唔會自動重計。</p>' +
+      '<div id="cgFeesForm" class="mt-3 space-y-2">' +
+      fees.map(function (f, i) {
+        return '<div class="flex flex-wrap items-center gap-2 text-sm">' +
+          '<input type="text" data-cg-fee-name="' + i + '" value="' + esc(f.courseName) + '" class="px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm w-44">' +
+          '<label class="text-slate-600">$ <input type="number" data-cg-fee-value="' + i + '" value="' + esc(String(f.fee)) + '" min="0" step="1" class="w-24 px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm"></label>' +
+          '<span class="text-xs text-slate-400">' + esc(f.note || '') + '</span></div>';
+      }).join('') +
+      '</div>' +
+      '<div class="flex flex-wrap gap-2 mt-3">' +
+      '<button type="button" id="btnAddCgFee" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition">加一行</button>' +
+      '<button type="button" id="btnSaveCgFees" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">儲存學費表</button>' +
+      '<span class="text-xs text-slate-500 self-center" id="cgFeesStatus"></span></div></div>';
+    $('cgBody').innerHTML = html;
+    $('btnAddCgFee').addEventListener('click', function () {
+      var form = $('cgFeesForm');
+      var idx = form.querySelectorAll('[data-cg-fee-name]').length;
+      var row = document.createElement('div');
+      row.className = 'flex flex-wrap items-center gap-2 text-sm';
+      row.innerHTML = '<input type="text" data-cg-fee-name="' + idx + '" placeholder="課程名" class="px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm w-44">' +
+        '<label class="text-slate-600">$ <input type="number" data-cg-fee-value="' + idx + '" value="0" min="0" step="1" class="w-24 px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm"></label>';
+      form.appendChild(row);
+    });
+    $('btnSaveCgFees').addEventListener('click', function () {
+      var feesObj = {};
+      var ok = true;
+      document.querySelectorAll('#cgFeesForm [data-cg-fee-name]').forEach(function (inp) {
+        var name = inp.value.trim();
+        var valInp = document.querySelector('[data-cg-fee-value="' + inp.getAttribute('data-cg-fee-name') + '"]');
+        var val = valInp ? Number(valInp.value) : NaN;
+        if (!name || !isFinite(val) || val < 0) { ok = false; return; }
+        feesObj[name] = val;
+      });
+      var st = $('cgFeesStatus');
+      if (!ok || !Object.keys(feesObj).length) { if (st) st.textContent = '學費表有錯：課程名唔可以空，費用要係正數。'; return; }
+      if (st) st.textContent = '儲存緊…';
+      api('setCgFees', { fees: feesObj }).then(function () {
+        if (st) st.textContent = '已儲存學費表。';
+        showToast('CG 學費表已儲存。');
+      }).catch(function (e) {
+        if (st) st.textContent = '儲存失敗：' + e.message;
+      });
+    });
+    refreshIcons();
+  }).catch(function (e) {
+    $('cgBody').innerHTML = viewError(e.message);
+  });
+}
+
+function cgSummaryCard(title, rec, splitLabel) {
+  var amount = rec ? (rec.authoritativeAmount != null ? rec.authoritativeAmount : rec.teacherAmount) : null;
+  var src = rec ? (rec.authoritativeSource || (rec.verifiedByInvoice ? 'invoice' : 'enrollment')) : null;
+  return '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<div class="flex items-center justify-between"><h3 class="text-sm font-bold text-slate-900">' + esc(title) + '</h3>' +
+    '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-indigo-100 text-indigo-700">分成 ' + esc(splitLabel) + '</span></div>' +
+    '<div class="text-2xl font-bold text-slate-900 mt-2">' + (amount != null ? money(amount) : '—') + '</div>' +
+    '<p class="text-xs text-slate-500 mt-1">' + (rec
+      ? (rec.presentCount != null ? '出席 ' + fmt(rec.presentCount) + ' 人　' : '') +
+        (rec.studentFees != null ? '學費總額 ' + money(rec.studentFees) + '　' : '') +
+        (src === 'invoice' ? '以 Wing Man 發票為準' + (rec.invoiceNumber ? '（' + esc(rec.invoiceNumber) + '）' : '') : '由 Enrollment 報表計出')
+      : '本月未有紀錄。') + '</p>' +
+    (rec && rec.warning ? '<p class="text-xs text-rose-600 font-medium mt-1">' + esc(rec.warning) + '</p>' : '') +
+    '</div>';
+}
+
+// ---------------------------------------------------------------------------
+// §15. 上傳上堂記錄（只限 HR）— 前端先將試算表解析做行，後端逐行驗證＋計數。
+//      逐行計，唔跟報表尾行總數。TP 假行（公式複製）同空白行由前端解析嗰陣排除。
+//      注意：唔做「去重」— 同一個學生連上 2 堂係正常堂數，唔可以扣起。
+//      只有日期＋時間＋課程＋學生四樣完全相同嘅行先算重複（公式複製假行）。
+//      上傳列喺總覽頁（renderDashboardUploadBar），月份用頂欄 #payPeriodInput。
 // ---------------------------------------------------------------------------
 var uploadState = { source: 'tp', month: '', parsed: null, cgFees: [], cgProject: 'CG' };
 
-function renderUpload() {
-  var v = viewEl(
-    '<h2>每月上傳上堂記錄</h2>' +
-    '<p class="note">每月開新月份，唔覆蓋上個月。請揀月份、揀來源、上傳報表；先預覽，核對好先提交。後端會逐行驗證：日期唔啱月份即成批停；課程／導師唔夾成批停；搵唔到分成規則成批停。</p>' +
-    monthPickerHtml(todayMonth()) +
-    '<p><label>來源 <select id="upload-source">' +
-    '<option value="tp">TP 匯出（網上課程）</option>' +
-    '<option value="enrollment">EnrollmentDetail_Report（實體／其他）</option>' +
-    '<option value="cg">CG／DRAWING EnrollmentDetail_Report</option>' +
-    '</select></label> ' +
-    '<span id="cg-project-wrap" hidden><label>項目 <select id="cg-project">' +
-    '<option value="CG">CG（60%）</option><option value="DRAWING">DRAWING — Jenny Yeung（65%）</option>' +
-    '</select></label></span></p>' +
-    '<p><label class="file-label">選擇檔案（.xlsx／.xls／.csv）<input type="file" id="upload-file" accept=".xlsx,.xls,.csv"></label> ' +
-    '<span class="status" id="upload-file-status"></span></p>' +
-    '<div id="upload-preview"></div>' +
-    '<div id="upload-result"></div>'
-  );
-  $('month-input').value = todayMonth();
-  var srcSel = $('upload-source');
-  srcSel.addEventListener('change', function () {
-    uploadState.source = srcSel.value;
-    $('cg-project-wrap').hidden = srcSel.value !== 'cg';
-    $('upload-preview').innerHTML = '';
-    $('upload-result').innerHTML = '';
-  });
-  $('cg-project').addEventListener('change', function () {
-    uploadState.cgProject = $('cg-project').value;
-  });
-  $('upload-file').addEventListener('change', function () {
-    var f = $('upload-file').files && $('upload-file').files[0];
-    if (f) parseUploadFile(f);
-  });
-}
+function uploadStatusEl() { return $('dashUploadStatus') || $('upload-file-status'); }
+function uploadPreviewBox() { return $('dashUploadPreview') || $('upload-preview'); }
+function uploadResultBox() { return $('dashUploadResult') || $('upload-result'); }
 
 function xlsxAvailable() {
   return typeof XLSX !== 'undefined' && XLSX && XLSX.read;
@@ -929,21 +1894,26 @@ function xlsxAvailable() {
 
 // ---- 檔案讀取：XLSX（SheetJS）或 CSV（原生）----
 function parseUploadFile(file) {
-  var month = $('month-input').value;
-  if (!isValidMonth(month)) { $('upload-file-status').textContent = '請先揀啱月份。'; return; }
+  var monthInput = $('payPeriodInput');
+  var month = monthInput ? monthInput.value : (state.payPeriod || todayMonth());
+  if (!isValidMonth(month)) {
+    var st0 = uploadStatusEl();
+    if (st0) st0.textContent = '請先揀啱月份。';
+    return;
+  }
   uploadState.month = month;
-  var st = $('upload-file-status');
-  st.textContent = '讀緊檔案…';
+  var st = uploadStatusEl();
+  if (st) st.textContent = '讀緊檔案…';
   var name = (file.name || '').toLowerCase();
   if (/\.csv$/i.test(name)) {
     var r = new FileReader();
     r.onload = function () { handleParsedText(String(r.result || ''), month); };
-    r.onerror = function () { st.textContent = '讀唔到檔案。'; };
+    r.onerror = function () { if (st) st.textContent = '讀唔到檔案。'; };
     r.readAsText(file);
     return;
   }
   if (!xlsxAvailable()) {
-    st.textContent = '試算表解析器（SheetJS）載入唔到（網絡問題）。請將檔案轉做 CSV 再上傳，或者檢查網絡後重新整理。';
+    if (st) st.textContent = '試算表解析器（SheetJS）載入唔到（網絡問題）。請將檔案轉做 CSV 再上傳，或者檢查網絡後重新整理。';
     return;
   }
   var r2 = new FileReader();
@@ -952,10 +1922,10 @@ function parseUploadFile(file) {
       var wb = XLSX.read(r2.result, { type: 'array', cellDates: true });
       handleWorkbook(wb, month);
     } catch (e) {
-      st.textContent = '解析失敗：' + e.message + '。請確認係試算表檔案（.xlsx／.xls）。';
+      if (st) st.textContent = '解析失敗：' + e.message + '。請確認係試算表檔案（.xlsx／.xls）。';
     }
   };
-  r2.onerror = function () { st.textContent = '讀唔到檔案。'; };
+  r2.onerror = function () { if (st) st.textContent = '讀唔到檔案。'; };
   r2.readAsArrayBuffer(file);
 }
 
@@ -987,7 +1957,6 @@ function handleParsedText(text, month) {
 // 簡單 CSV 解析（支援引號）。
 function parseCsv(text) {
   var rows = [];
-  var cur = [''], inQ = false, field = '';
   var lines = text.split(/\r\n|\n|\r/);
   lines.forEach(function (line) {
     var row = [];
@@ -1057,7 +2026,7 @@ function parseTpDate(v, month) {
 // Event 例：「Maths-001-(P1 - P6)-12 lessons-HKD250/lesson (Lia Li)」、
 // 「Availability」、「Trial Class ... (學生名)」。
 function parseTpSheet(aoa, month) {
-  var st = $('upload-file-status');
+  var st = uploadStatusEl();
   var headerIdx = -1, col = { date: 0, time: 1, event: 2, tutor: 3 };
   for (var i = 0; i < Math.min(aoa.length, 10); i++) {
     var row = aoa[i] || [];
@@ -1071,7 +2040,7 @@ function parseTpSheet(aoa, month) {
     if (String(row[col.date] || '').trim().toLowerCase() === 'date') { headerIdx = i; break; }
   }
   if (headerIdx === -1) {
-    st.textContent = '搵唔到 TP Student 表頭（Date／Time／Event／Tutor）。請確認上傳嘅係 TP 匯出。';
+    if (st) st.textContent = '搵唔到 TP Student 表頭（Date／Time／Event／Tutor）。請確認上傳嘅係 TP 匯出。';
     return;
   }
   var rows = [];
@@ -1104,6 +2073,7 @@ function parseTpSheet(aoa, month) {
     }
     if (status === 'paid' && (!course || !student)) continue;
     // 重複行：日期＋時間＋課程＋學生四樣完全相同先算重複（前端排除假行）。
+    // 同一個學生連上 2 堂（唔同時段）唔係重複，唔會扣起。
     var dupKey = (date + '|' + time + '|' + course.toLowerCase() + '|' + student.toLowerCase());
     if (seen[dupKey]) { counts.duplicate++; continue; }
     seen[dupKey] = true;
@@ -1117,7 +2087,7 @@ function parseTpSheet(aoa, month) {
     else counts.availability++;
   }
   uploadState.parsed = { kind: 'tp', rows: rows, counts: counts };
-  st.textContent = '解析完成：' + counts.total + ' 行（已排除空白 ' + counts.blank + '、重複 ' + counts.duplicate + '）。';
+  if (st) st.textContent = '解析完成：' + counts.total + ' 行（已排除空白 ' + counts.blank + '、重複 ' + counts.duplicate + '）。';
   renderUploadPreview();
 }
 
@@ -1136,7 +2106,7 @@ function parseCourseFee(course) {
 // EnrollmentDetail_Report：Customer Name／Course Code／Date／Start／End／
 // Staff／Attendance／Paid Amount（欄名可能有少少出入，用關鍵字配對）。
 function parseEnrollmentSheet(aoa, month) {
-  var st = $('upload-file-status');
+  var st = uploadStatusEl();
   var headerIdx = -1, col = {};
   for (var i = 0; i < Math.min(aoa.length, 15); i++) {
     var row = aoa[i] || [];
@@ -1159,7 +2129,7 @@ function parseEnrollmentSheet(aoa, month) {
     if (found >= 3 && col.date != null) { headerIdx = i; break; }
   }
   if (headerIdx === -1 || col.date == null) {
-    st.textContent = '搵唔到 Enrollment 報表頭（要有 Date／Course／Staff 等欄）。請確認上傳嘅係 EnrollmentDetail_Report。';
+    if (st) st.textContent = '搵唔到 Enrollment 報表頭（要有 Date／Course／Staff 等欄）。請確認上傳嘅係 EnrollmentDetail_Report。';
     return;
   }
   var rows = [];
@@ -1192,25 +2162,25 @@ function parseEnrollmentSheet(aoa, month) {
     });
   }
   uploadState.parsed = { kind: 'enrollment', rows: rows, counts: counts };
-  st.textContent = '解析完成：' + counts.total + ' 行（Present ' + counts.present + '、其他 ' + counts.notPresent + '、空白 ' + counts.blank + '）。';
+  if (st) st.textContent = '解析完成：' + counts.total + ' 行（Present ' + counts.present + '、其他 ' + counts.notPresent + '、空白 ' + counts.blank + '）。';
   renderUploadPreview();
 }
 
 // ---- CG／DRAWING 解析 ----
 // 將 Enrollment 報表按課程分組，計 Present 人次；學費由學費表攞（可改）。
 function parseCgSheet(aoa, month) {
-  var st = $('upload-file-status');
+  var st = uploadStatusEl();
   // 先攞學費表（getCg），再解析報表。
   api('getCg', { month: month }).then(function (cg) {
     uploadState.cgFees = cg.courseFees || [];
     parseCgRows(aoa, month);
   }).catch(function (e) {
-    st.textContent = '攞學費表失敗：' + e.message;
+    if (st) st.textContent = '攞學費表失敗：' + e.message;
   });
 }
 
 function parseCgRows(aoa, month) {
-  var st = $('upload-file-status');
+  var st = uploadStatusEl();
   // 用返 Enrollment 解析嘅欄位配對。
   var headerIdx = -1, col = {};
   for (var i = 0; i < Math.min(aoa.length, 15); i++) {
@@ -1227,7 +2197,7 @@ function parseCgRows(aoa, month) {
     if (found >= 2 && col.date != null) { headerIdx = i; break; }
   }
   if (headerIdx === -1) {
-    st.textContent = '搵唔到 CG 報表頭（要有 Date／Course／Staff／Attendance）。';
+    if (st) st.textContent = '搵唔到 CG 報表頭（要有 Date／Course／Staff／Attendance）。';
     return;
   }
   var groups = {};
@@ -1252,72 +2222,131 @@ function parseCgRows(aoa, month) {
     return { course: c, fee: feeByCourse[c.toLowerCase()] != null ? feeByCourse[c.toLowerCase()] : null, present: groups[c].present, deduct: 0 };
   });
   uploadState.parsed = { kind: 'cg', courses: courses, counts: counts, reportMonth: month };
-  st.textContent = '解析完成：' + counts.total + ' 行，Present ' + counts.present + ' 人次，分 ' + courses.length + ' 個課程。請核對學費同扣堂，撳提交。';
+  if (st) st.textContent = '解析完成：' + counts.total + ' 行，Present ' + counts.present + ' 人次，分 ' + courses.length + ' 個課程。請核對學費同扣堂，撳提交。';
   renderUploadPreview();
 }
 
 // ---- 上傳預覽＋提交 ----
+function cgSplitForProject() {
+  return uploadState.cgProject === 'CG' ? 0.60 : 0.65;
+}
+function cgTeacherAmountFromFees(fees) {
+  var split = cgSplitForProject();
+  if (window.MEGATHINK_PAYROLL) {
+    return split === 0.60 ? window.MEGATHINK_PAYROLL.cgFromEnrollment(fees) : window.MEGATHINK_PAYROLL.drawingFromEnrollment(fees);
+  }
+  return Math.round(fees * split * 100) / 100;
+}
+
+// ---- 學生年級（時薪課程用）----
+// Leo 時薪按年級計（例如 Science-031），TP 匯出無年級欄。
+// 每次上傳都要問用戶每個學生咩年級，絕對唔可以自動套用對照表舊年級
+// （學生每年升班，舊年級會過期）。對照表只係「上次年級」預填提示。
+var GRADE_LIST = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6'];
+function gradeOptionsHtml(selected) {
+  var html = '<option value="">— 請揀年級 —</option>';
+  GRADE_LIST.forEach(function (g) {
+    html += '<option value="' + g + '"' + (selected === g ? ' selected' : '') + '>' + g + '</option>';
+  });
+  return html;
+}
+// 上傳前檢查邊啲時薪堂欠年級，彈提示問用戶（每學生問一次）。
+// 結果存入 uploadState.hourlyNeeds；提交嗰陣 submitUpload 會讀返
+// 下拉選咗嘅年級，寫入 rows 先至提交。每次上傳都要問，
+// 唔可以因為對照表有舊年級就跳過。
+function checkHourlyNeeds() {
+  var p = uploadState.parsed;
+  var box = $('hourly-grade-box');
+  if (!box || !p || (p.kind !== 'tp' && p.kind !== 'enrollment')) return;
+  uploadState.hourlyNeeds = [];
+  box.innerHTML = '<p class="text-xs text-slate-500">檢查緊邊啲時薪課程要問年級…</p>';
+  api('getHourlyNeeds', { source: uploadState.source, rows: p.rows }).then(function (res) {
+    var needs = res.needs || [];
+    uploadState.hourlyNeeds = needs;
+    if (!needs.length) { box.innerHTML = ''; return; }
+    var html = '<div class="bg-amber-50 border border-amber-200 rounded-xl p-4 mt-2">' +
+      '<h4 class="text-sm font-bold text-amber-900">時薪課程：請確認每個學生嘅年級</h4>' +
+      '<p class="text-xs text-amber-800 mt-1">以下時薪課程（按年級計）喺檔案入面無年級。每次上傳都要確認一次，因為學生每年升班，舊年級會過期，App 唔會自動用返上次嘅年級計。括號入面係上次確認嘅年級，只係提示，等你唔使由頭諗；揀完先可以提交上傳。</p>' +
+      '<div class="mt-3 space-y-2">';
+    needs.forEach(function (n, i) {
+      html += '<div class="flex flex-wrap items-center gap-2 text-sm">' +
+        '<span class="font-medium text-slate-800">' + esc(n.tutor) + ' — ' + esc(n.course) + '（' + esc(n.student) + '）</span>' +
+        (n.lastGrade ? '<span class="text-xs text-slate-500">上次係 ' + esc(n.lastGrade) + '</span>' : '<span class="text-xs text-slate-500">未有上次記錄</span>') +
+        '<select data-hourly-idx="' + i + '" class="px-2 py-1.5 border border-slate-300 rounded-lg text-sm bg-white">' +
+        gradeOptionsHtml(n.lastGrade || '') + '</select></div>';
+    });
+    html += '</div></div>';
+    box.innerHTML = html;
+  }).catch(function (e) {
+    uploadState.hourlyNeeds = [];
+    box.innerHTML = '<p class="text-xs text-rose-700">檢查年級失敗：' + esc(e.message) + '。請稍後再試，或者直接提交（後端會再檢查）。</p>';
+  });
+}
+
 function renderUploadPreview() {
   var p = uploadState.parsed;
-  var box = $('upload-preview');
+  var box = uploadPreviewBox();
   if (!box || !p) return;
   var html = '';
   if (p.kind === 'tp') {
     var c = p.counts;
-    html += '<h3>預覽 — TP（網上課程）</h3>' +
-      '<p>總行 ' + c.total + '（有薪 ' + c.paid + '、試堂 ' + c.trial + '、Availability ' + c.availability +
+    html += '<h3 class="text-sm font-bold text-slate-900 mt-2">預覽 — TP（網上課程）</h3>' +
+      '<p class="text-xs text-slate-500 mt-1">總行 ' + c.total + '（有薪 ' + c.paid + '、試堂 ' + c.trial + '、Availability ' + c.availability +
       '；已排除空白 ' + c.blank + '、重複 ' + c.duplicate + '）。試堂／Availability／IT Support／Curtis／App Test 由後端排除，會計入排除數。</p>';
-    html += '<table class="tbl small"><thead><tr><th>日期</th><th>時間</th><th>課程</th><th>學生</th><th>導師</th><th>狀態</th><th>學費／堂</th><th>套票</th></tr></thead><tbody>';
+    html += '<div class="overflow-x-auto mt-2"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+      '<th class="py-2 px-2">日期</th><th class="py-2 px-2">時間</th><th class="py-2 px-2">課程</th><th class="py-2 px-2">學生</th><th class="py-2 px-2">導師</th><th class="py-2 px-2">狀態</th><th class="py-2 px-2 text-right">學費／堂</th><th class="py-2 px-2 text-right">套票</th></tr></thead><tbody>';
     p.rows.slice(0, 50).forEach(function (r) {
-      html += '<tr><td>' + esc(r.date) + '</td><td>' + esc(r.time) + '</td><td>' + esc(r.course) + '</td>' +
-        '<td>' + esc(r.student) + '</td><td>' + esc(r.tutor) + '</td><td>' + esc(r.status) + '</td>' +
-        '<td class="num">' + (r.feePerLesson != null ? money(r.feePerLesson) : '—') + '</td>' +
-        '<td class="num">' + fmt(r.packageLessons) + '</td></tr>';
+      html += '<tr class="border-b border-slate-100"><td class="py-1.5 px-2">' + esc(r.date) + '</td><td class="py-1.5 px-2">' + esc(r.time) + '</td><td class="py-1.5 px-2">' + esc(r.course) + '</td>' +
+        '<td class="py-1.5 px-2">' + esc(r.student) + '</td><td class="py-1.5 px-2">' + esc(r.tutor) + '</td><td class="py-1.5 px-2">' + esc(r.status) + '</td>' +
+        '<td class="py-1.5 px-2 text-right">' + (r.feePerLesson != null ? money(r.feePerLesson) : '—') + '</td>' +
+        '<td class="py-1.5 px-2 text-right">' + fmt(r.packageLessons) + '</td></tr>';
     });
-    html += '</tbody></table>';
-    if (p.rows.length > 50) html += '<p class="status">只顯示頭 50 行，總共 ' + p.rows.length + ' 行會一齊提交。</p>';
+    html += '</tbody></table></div>';
+    if (p.rows.length > 50) html += '<p class="text-xs text-slate-500 mt-1">只顯示頭 50 行，總共 ' + p.rows.length + ' 行會一齊提交。</p>';
   } else if (p.kind === 'enrollment') {
     var c2 = p.counts;
-    html += '<h3>預覽 — EnrollmentDetail_Report（實體）</h3>' +
-      '<p>總行 ' + c2.total + '（Present ' + c2.present + '、其他 ' + c2.notPresent + '、空白 ' + c2.blank + '）。只計 Attendance = Present；CG Tutor 行會提示去 CG 頁入。</p>';
-    html += '<table class="tbl small"><thead><tr><th>日期</th><th>課程</th><th>學生</th><th>Staff</th><th>時間</th><th>Attendance</th><th>已付金額</th></tr></thead><tbody>';
+    html += '<h3 class="text-sm font-bold text-slate-900 mt-2">預覽 — EnrollmentDetail_Report（實體）</h3>' +
+      '<p class="text-xs text-slate-500 mt-1">總行 ' + c2.total + '（Present ' + c2.present + '、其他 ' + c2.notPresent + '、空白 ' + c2.blank + '）。只計 Attendance = Present；CG Tutor 行會提示去 CG 頁入。</p>';
+    html += '<div class="overflow-x-auto mt-2"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+      '<th class="py-2 px-2">日期</th><th class="py-2 px-2">課程</th><th class="py-2 px-2">學生</th><th class="py-2 px-2">Staff</th><th class="py-2 px-2">時間</th><th class="py-2 px-2">Attendance</th><th class="py-2 px-2 text-right">已付金額</th></tr></thead><tbody>';
     p.rows.slice(0, 50).forEach(function (r) {
-      html += '<tr><td>' + esc(r.date) + '</td><td>' + esc(r.courseCode) + '</td><td>' + esc(r.student) + '</td>' +
-        '<td>' + esc(r.staff) + '</td><td>' + esc(r.startTime) + '–' + esc(r.endTime) + '</td>' +
-        '<td>' + esc(r.attendance) + '</td><td class="num">' + (r.paidAmount != null ? money(r.paidAmount) : '—') + '</td></tr>';
+      html += '<tr class="border-b border-slate-100"><td class="py-1.5 px-2">' + esc(r.date) + '</td><td class="py-1.5 px-2">' + esc(r.courseCode) + '</td><td class="py-1.5 px-2">' + esc(r.student) + '</td>' +
+        '<td class="py-1.5 px-2">' + esc(r.staff) + '</td><td class="py-1.5 px-2">' + esc(r.startTime) + '–' + esc(r.endTime) + '</td>' +
+        '<td class="py-1.5 px-2">' + esc(r.attendance) + '</td><td class="py-1.5 px-2 text-right">' + (r.paidAmount != null ? money(r.paidAmount) : '—') + '</td></tr>';
     });
-    html += '</tbody></table>';
-    if (p.rows.length > 50) html += '<p class="status">只顯示頭 50 行，總共 ' + p.rows.length + ' 行會一齊提交。</p>';
+    html += '</tbody></table></div>';
+    if (p.rows.length > 50) html += '<p class="text-xs text-slate-500 mt-1">只顯示頭 50 行，總共 ' + p.rows.length + ' 行會一齊提交。</p>';
   } else if (p.kind === 'cg') {
-    var split = uploadState.cgProject === 'CG' ? 0.60 : 0.65;
+    var split = cgSplitForProject();
     var teacherName = uploadState.cgProject === 'CG' ? 'CG' : 'Jenny Yeung';
-    html += '<h3>預覽 — ' + esc(uploadState.cgProject) + '（' + esc(teacherName) + '，' + Math.round(split * 100) + '%）</h3>' +
-      '<p>逐行計，唔跟報表尾行總數。學費可以改；扣堂請喺每行填要扣幾多堂（0 即唔扣）。</p>';
-    html += '<table class="tbl small"><thead><tr><th>課程</th><th>每堂學費</th><th>Present 人次</th><th>扣堂</th><th>學生學費（扣後）</th><th>老師金額</th></tr></thead><tbody>';
+    html += '<h3 class="text-sm font-bold text-slate-900 mt-2">預覽 — ' + esc(uploadState.cgProject) + '（' + esc(teacherName) + '，' + Math.round(split * 100) + '%）</h3>' +
+      '<p class="text-xs text-slate-500 mt-1">逐行計，唔跟報表尾行總數。學費可以改；扣堂請喺每行填要扣幾多堂（0 即唔扣）。</p>';
+    html += '<div class="overflow-x-auto mt-2"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+      '<th class="py-2 px-2">課程</th><th class="py-2 px-2">每堂學費</th><th class="py-2 px-2 text-right">Present 人次</th><th class="py-2 px-2">扣堂</th><th class="py-2 px-2 text-right">學生學費（扣後）</th><th class="py-2 px-2 text-right">老師金額</th></tr></thead><tbody>';
     p.courses.forEach(function (cs, i) {
       var kept = Math.max(0, (cs.present || 0) - (cs.deduct || 0));
       var fees = (cs.fee || 0) * kept;
-      var teacherAmt = split === 0.60
-        ? (window.MEGATHINK_PAYROLL ? MEGATHINK_PAYROLL.cgFromEnrollment(fees) : Math.round(fees * 0.60 * 100) / 100)
-        : (window.MEGATHINK_PAYROLL ? MEGATHINK_PAYROLL.drawingFromEnrollment(fees) : Math.round(fees * 0.65 * 100) / 100);
-      html += '<tr><td>' + esc(cs.course) + '</td>' +
-        '<td><input type="number" min="0" step="1" class="cg-fee" data-cg-idx="' + i + '" value="' + (cs.fee == null ? '' : esc(cs.fee)) + '" placeholder="請填學費"></td>' +
-        '<td class="num">' + fmt(cs.present) + '</td>' +
-        '<td><input type="number" min="0" max="' + fmt(cs.present) + '" step="1" class="cg-deduct" data-cg-idx="' + i + '" value="' + fmt(cs.deduct || 0) + '"></td>' +
-        '<td class="num" data-cg-fees="' + i + '">' + money2(fees) + '</td>' +
-        '<td class="num" data-cg-teacher="' + i + '">' + money2(teacherAmt) + '</td></tr>';
+      var teacherAmt = cgTeacherAmountFromFees(fees);
+      html += '<tr class="border-b border-slate-100"><td class="py-1.5 px-2">' + esc(cs.course) + '</td>' +
+        '<td class="py-1.5 px-2"><input type="number" min="0" step="1" class="cg-fee w-24 px-2 py-1 border border-slate-300 rounded-lg text-xs" data-cg-idx="' + i + '" value="' + (cs.fee == null ? '' : esc(cs.fee)) + '" placeholder="請填學費"></td>' +
+        '<td class="py-1.5 px-2 text-right">' + fmt(cs.present) + '</td>' +
+        '<td class="py-1.5 px-2"><input type="number" min="0" max="' + fmt(cs.present) + '" step="1" class="cg-deduct w-20 px-2 py-1 border border-slate-300 rounded-lg text-xs" data-cg-idx="' + i + '" value="' + fmt(cs.deduct || 0) + '"></td>' +
+        '<td class="py-1.5 px-2 text-right" data-cg-fees="' + i + '">' + money2(fees) + '</td>' +
+        '<td class="py-1.5 px-2 text-right font-medium" data-cg-teacher="' + i + '">' + money2(teacherAmt) + '</td></tr>';
     });
-    html += '</tbody></table>';
-    html += '<p class="status" id="cg-preview-total"></p>';
-    html += '<p class="note">注意：CG 以 Wing Man 發票為準。如果 Enrollment 計出嚟同發票唔同，提交後會出紅色警告，顯示兩邊數字，以發票為準。</p>';
+    html += '</tbody></table></div>';
+    html += '<p class="text-xs text-slate-500 mt-1" id="cg-preview-total"></p>';
+    html += '<p class="text-xs text-slate-500 mt-1">注意：CG 以 Wing Man 發票為準。如果 Enrollment 計出嚟同發票唔同，提交後會出紅色警告，顯示兩邊數字，以發票為準。</p>';
   }
-  html += '<div class="actions"><button type="button" id="upload-submit" class="btn primary">提交上傳</button> ' +
-    '<span class="status" id="upload-submit-status"></span></div>';
+  html += '<div id="hourly-grade-box"></div>' +
+    '<div class="flex flex-wrap items-center gap-2 mt-3"><button type="button" id="upload-submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">提交上傳</button> ' +
+    '<span class="text-xs text-slate-500" id="upload-submit-status"></span></div>';
   box.innerHTML = html;
+  // 時薪課程要問年級：解析完即刻檢查，彈提示（每次上傳都要問）。
+  if (p.kind === 'tp' || p.kind === 'enrollment') checkHourlyNeeds();
   // CG：改學費／扣堂即時重計預覽。
   if (p.kind === 'cg') {
     var recalc = function () {
-      var split2 = uploadState.cgProject === 'CG' ? 0.60 : 0.65;
       var totalFees = 0, totalTeacher = 0, totalKept = 0, totalDeduct = 0;
       p.courses.forEach(function (cs, i) {
         var feeEl = document.querySelector('[data-cg-idx="' + i + '"].cg-fee');
@@ -1326,9 +2355,7 @@ function renderUploadPreview() {
         if (dedEl) cs.deduct = Math.max(0, Number(dedEl.value) || 0);
         var kept = Math.max(0, (cs.present || 0) - (cs.deduct || 0));
         var fees = (cs.fee || 0) * kept;
-        var teacherAmt = split2 === 0.60
-          ? (window.MEGATHINK_PAYROLL ? MEGATHINK_PAYROLL.cgFromEnrollment(fees) : Math.round(fees * 0.60 * 100) / 100)
-          : (window.MEGATHINK_PAYROLL ? MEGATHINK_PAYROLL.drawingFromEnrollment(fees) : Math.round(fees * 0.65 * 100) / 100);
+        var teacherAmt = cgTeacherAmountFromFees(fees);
         totalFees += fees; totalTeacher += teacherAmt; totalKept += kept; totalDeduct += (cs.deduct || 0);
         var fEl = document.querySelector('[data-cg-fees="' + i + '"]');
         var tEl = document.querySelector('[data-cg-teacher="' + i + '"]');
@@ -1351,6 +2378,25 @@ function submitUpload() {
   var month = uploadState.month;
   var st = $('upload-submit-status');
   if (!p) { if (st) st.textContent = '請先上傳檔案並預覽。'; return; }
+  // 時薪課程年級：每次上傳都要用戶確認。讀返提示入面每位學生揀咗嘅年級，
+  // 寫入對應嘅行先至提交；有任何一位未揀就唔提交。
+  var needs = uploadState.hourlyNeeds || [];
+  if (needs.length && (p.kind === 'tp' || p.kind === 'enrollment')) {
+    var confirmed = {};
+    for (var ni = 0; ni < needs.length; ni++) {
+      var sel = document.querySelector('[data-hourly-idx="' + ni + '"]');
+      var g = sel ? sel.value : '';
+      if (!g) {
+        if (st) st.textContent = '請先揀返每位學生嘅年級（時薪按年級計，唔揀就計唔到）。';
+        return;
+      }
+      confirmed[needs[ni].tutor + '|' + needs[ni].course + '|' + needs[ni].student.toLowerCase()] = g;
+    }
+    p.rows.forEach(function (r) {
+      var key = String(r.tutor || r.staff || '').trim() + '|' + String(r.course || r.courseCode || '').trim() + '|' + String(r.student || '').trim().toLowerCase();
+      if (confirmed[key]) r.grade = confirmed[key];
+    });
+  }
   if (st) st.textContent = '提交緊…';
   var body = { month: month, source: uploadState.source };
   if (p.kind === 'tp') {
@@ -1381,421 +2427,79 @@ function submitUpload() {
     body.reportMonth = month;
   }
   api('upload', body).then(function (res) {
-    var html = '<div class="alert ok"><strong>上傳成功。</strong>';
+    var html = '<div class="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-sm text-emerald-900"><strong>上傳成功。</strong>';
     if (res.source === 'tp') {
-      html += '<p>有薪 ' + fmt(res.paidLessons) + ' 堂，全月 ' + money(res.grandTotal) + '，共 ' +
+      html += '<p class="mt-1">有薪 ' + fmt(res.paidLessons) + ' 堂，全月 ' + money(res.grandTotal) + '，共 ' +
         fmt(res.tutorsCount) + ' 位老師有堂，$0 糧單 ' + fmt(res.zeroPayslipCount) + ' 位。</p>';
       if (res.excluded) {
-        html += '<p>排除：試堂 ' + fmt(res.excluded.trial) + '、Availability ' + fmt(res.excluded.availability) +
+        html += '<p class="mt-1">排除：試堂 ' + fmt(res.excluded.trial) + '、Availability ' + fmt(res.excluded.availability) +
           '、IT Support ' + fmt(res.excluded.itSupport) + '、Curtis ' + fmt(res.excluded.curtis) +
           '、App Test ' + fmt(res.excluded.test) + '、重複 ' + fmt(res.excluded.duplicate) + '。</p>';
       }
     } else if (res.source === 'enrollment') {
-      html += '<p>實體 ' + money(res.inpersonTotal) + '，全月 ' + money(res.grandTotal) + '。</p>';
-      if (res.skipped) html += '<p>唔計：非 Present ' + fmt(res.skipped.absent) + ' 行、CG Tutor 行 ' + fmt(res.skipped.cgTutor) + ' 行（請去 CG 頁入）。</p>';
+      html += '<p class="mt-1">實體 ' + money(res.inpersonTotal) + '，全月 ' + money(res.grandTotal) + '。</p>';
+      if (res.skipped) html += '<p class="mt-1">唔計：非 Present ' + fmt(res.skipped.absent) + ' 行、CG Tutor 行 ' + fmt(res.skipped.cgTutor) + ' 行（請去 CG 頁入）。</p>';
     } else {
-      html += '<p>' + esc(res.project) + '：' + fmt(res.presentCount) + ' 人次、學生 ' + money2(res.studentFees) +
+      html += '<p class="mt-1">' + esc(res.project) + '：' + fmt(res.presentCount) + ' 人次、學生 ' + money2(res.studentFees) +
         '、老師 ' + money2(res.teacherAmount) + '（扣 ' + fmt(res.deductedLessons) + ' 堂）。</p>';
-      if (res.invoice) html += '<p>發票：' + esc(res.invoice.source) + ' ' + money2(res.invoice.amount) + '。</p>';
-      if (res.warning) html += '<p><span class="badge bad">' + esc(res.warning) + '</span></p>';
+      if (res.invoice) html += '<p class="mt-1">發票：' + esc(res.invoice.source) + ' ' + money2(res.invoice.amount) + '。</p>';
+      if (res.warning) html += '<p class="mt-1"><span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-rose-100 text-rose-700">' + esc(res.warning) + '</span></p>';
     }
     if (res.issues && res.issues.length) {
-      html += '<ul class="issues">' + res.issues.map(function (it) {
-        return '<li class="' + esc(it.level || 'yellow') + '">' + esc(it.message || '') + '</li>';
+      html += '<ul class="mt-2 space-y-1">' + res.issues.map(function (it) {
+        return '<li class="text-xs ' + ((it.level || 'yellow') === 'red' ? 'text-rose-700' : 'text-amber-700') + '">' + esc(it.message || '') + '</li>';
       }).join('') + '</ul>';
     }
     html += '</div>';
-    $('upload-result').innerHTML = html;
+    var resultBox = uploadResultBox();
+    if (resultBox) resultBox.innerHTML = html;
     if (st) st.textContent = '';
-    // 上傳完去每月總覽睇結果。
+    // 上傳完清快取，去總覽頁睇結果。
+    if (monthCache.month === month) monthCache = { month: '', data: null };
     var goBtn = document.createElement('button');
     goBtn.type = 'button';
-    goBtn.className = 'btn';
+    goBtn.className = 'mt-3 px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition';
     goBtn.textContent = '去每月總覽睇結果';
-    goBtn.addEventListener('click', function () { showView('month'); });
-    $('upload-result').appendChild(goBtn);
+    goBtn.addEventListener('click', function () { switchTab('dashboard'); });
+    if (resultBox) resultBox.appendChild(goBtn);
   }).catch(function (e) {
-    var html = '<div class="alert error"><strong>上傳停咗，未匯入任何嘢。</strong><p>' + esc(e.message) + '</p>';
+    var html = '<div class="bg-rose-50 border border-rose-200 rounded-xl p-4 text-sm text-rose-900"><strong>上傳停咗，未匯入任何嘢。</strong><p class="mt-1">' + esc(e.message) + '</p>';
     var d = e.data || {};
     if (d.badRows && d.badRows.length) {
-      html += '<p>日期唔啱嘅行（頭 10 行）：</p><ul>' + d.badRows.map(function (r) {
+      html += '<p class="mt-2 font-medium">日期唔啱嘅行（頭 10 行）：</p><ul class="list-disc pl-5 text-xs">' + d.badRows.map(function (r) {
         return '<li>第 ' + r.row + ' 行：' + esc(r.date || '') + ' ' + esc(r.course || '') + ' ' + esc(r.student || '') + '</li>';
       }).join('') + '</ul>';
     }
     if (d.mismatches && d.mismatches.length) {
-      html += '<p>課程／導師唔夾（頭 10 行）：</p><ul>' + d.mismatches.map(function (r) {
+      html += '<p class="mt-2 font-medium">課程／導師唔夾（頭 10 行）：</p><ul class="list-disc pl-5 text-xs">' + d.mismatches.map(function (r) {
         return '<li>第 ' + r.row + ' 行：' + esc(r.course || '') + '（導師 ' + esc(r.tutor || '') + '，課程名入面係 ' + (r.mentioned || []).join('、') + '）</li>';
       }).join('') + '</ul>';
     }
     if (d.missingRules && d.missingRules.length) {
-      html += '<p>搵唔到分成規則（請 HR 按合約加入規則先再上傳）：</p><ul>' + d.missingRules.map(function (r) {
+      html += '<p class="mt-2 font-medium">搵唔到分成規則（請 HR 按合約加入規則先再上傳）：</p><ul class="list-disc pl-5 text-xs">' + d.missingRules.map(function (r) {
         return '<li>' + esc(r.tutor || '') + ' — ' + esc(r.course || '') +
           (r.feePerLesson != null ? '（$' + fmt(r.feePerLesson) + '／堂）' : '') + '</li>';
       }).join('') + '</ul>';
     }
     if (d.unresolved && d.unresolved.length) {
-      html += '<p>導師唔喺名單：</p><ul>' + d.unresolved.map(function (r) {
+      html += '<p class="mt-2 font-medium">導師唔喺名單：</p><ul class="list-disc pl-5 text-xs">' + d.unresolved.map(function (r) {
         return '<li>第 ' + r.row + ' 行：' + esc(r.tutor || '') + ' — ' + esc(r.course || '') + '</li>';
       }).join('') + '</ul>';
     }
     html += '</div>';
-    $('upload-result').innerHTML = html;
+    var resultBox2 = uploadResultBox();
+    if (resultBox2) resultBox2.innerHTML = html;
     if (st) st.textContent = '';
   });
 }
 
 // ---------------------------------------------------------------------------
-// §10. 年度薪金總表 & IR56M 頁 — annual action
-//      全年總數只計 ONLINE＋CG＋DRAWING，實體唔計。DRAWING 行用「Jenny Yeung」。
-// ---------------------------------------------------------------------------
-var MONTH_KEYS = ['2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09',
-  '2026-10', '2026-11', '2026-12', '2027-01', '2027-02', '2027-03'];
-
-function renderAnnual() {
-  var v = viewEl(
-    '<h2>年度薪金總表 &amp; IR56M</h2>' +
-    '<p class="note">全年總數只計 ONLINE＋CG＋DRAWING，實體唔計。2026 年 11 月及之前用舊 AUDIT 數；2026 年 12 月起用 App 計嘅數；舊數＋App 數唔可以喺同一個月相加。CG 以發票為準。</p>' +
-    '<div id="annual-body">' + viewLoading() + '</div>'
-  );
-  api('annual', { year: '2026-27' }).then(function (data) {
-    renderAnnualBody(data);
-  }).catch(function (e) {
-    $('annual-body').innerHTML = viewError(e.message);
-  });
-}
-
-function renderAnnualBody(data) {
-  var body = $('annual-body');
-  if (!body) return;
-  var months = (data.rows && data.rows.length && data.rows[0].months)
-    ? Object.keys(data.rows[0].months).sort()
-    : MONTH_KEYS;
-  // 用返 MONTH_KEYS 次序（4 月至 3 月），唔用字母序。
-  months = MONTH_KEYS.filter(function (m) { return months.indexOf(m) !== -1; });
-  if (!months.length) months = MONTH_KEYS;
-  var html = '';
-  if (data.totalsMismatch) {
-    html += '<div class="alert error"><strong>月總數校驗唔啱：</strong>行總和 $' + fmt(data.grandTotalCheck) +
-      ' 唔等於年度總數 $' + fmt(data.grandTotal) + '，請 HR 核對。</div>';
-  }
-  html += '<p>全年總數：<strong>' + money(data.grandTotal) + '</strong>　' +
-    '最高月份：' + esc(data.highestMonth || '—') + '（' + money((data.monthlyTotals || {})[data.highestMonth]) + '）　' +
-    '最低月份：' + esc(data.lowestMonth || '—') + '（' + money((data.monthlyTotals || {})[data.lowestMonth]) + '）</p>';
-  if (data.sourceRule) html += '<p class="note">' + esc(data.sourceRule) + '</p>';
-  if (data.scope) html += '<p class="note">' + esc(data.scope) + '</p>';
-
-  html += '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>老師／項目</th>';
-  months.forEach(function (m) { html += '<th>' + esc(m) + '</th>'; });
-  html += '<th>全年</th><th>上年度</th><th>差額</th><th>差額 %</th></tr></thead><tbody>';
-  (data.rows || []).forEach(function (r) {
-    html += '<tr><td>' + esc(r.teacher) + (r.isNew ? '（新）' : '') + '</td>';
-    months.forEach(function (m) {
-      var val = r.months ? r.months[m] : null;
-      html += '<td class="num">' + (val ? money(val) : '—') + '</td>';
-    });
-    html += '<td class="num"><strong>' + money(r.total) + '</strong></td>';
-    html += '<td class="num">' + (r.baselineTotal != null ? money(r.baselineTotal) : '—') + '</td>';
-    html += '<td class="num">' + (r.diff != null ? money(r.diff) : '—') + '</td>';
-    html += '<td class="num">' + (r.diffPct != null ? fmt(r.diffPct, 1) + '%' : '—') + '</td></tr>';
-  });
-  html += '</tbody><tfoot><tr><th>月總數</th>';
-  months.forEach(function (m) {
-    html += '<th class="num">' + money((data.monthlyTotals || {})[m]) + '</th>';
-  });
-  html += '<th class="num">' + money(data.grandTotal) + '</th><th colspan="3"></th></tr></tfoot></table></div>';
-
-  // IR56M（唔係 IR56B）：只列出邊位欠邊啲欄位，唔顯示值。
-  html += '<div class="actions"><h3>IR56M — 欠缺資料</h3>' +
-    '<p class="note">IR56M 金額 = AUDIT 全年總數（整數）。僱主檔案號碼：' +
-    (data.employerFileNoSet ? '已設定' : '未設定（到有糧單時再入公司設定）') + '。' +
-    '每位老師性別／婚姻狀況／配偶資料到有糧單時再入；呢度只列出邊位欠邊啲欄位，唔顯示值。</p>';
-  var missing = data.missingIr56m || [];
-  if (!missing.length) {
-    html += '<p>全部在職老師 IR56M 資料齊晒。</p>';
-  } else {
-    var fieldNames = {
-      hkid: '身份證號碼', sex: '性別', maritalStatus: '婚姻狀況',
-      spouseName: '配偶姓名', spouseId: '配偶身份證／護照號碼'
-    };
-    html += '<table class="tbl small"><thead><tr><th>老師</th><th>欠缺欄位</th></tr></thead><tbody>';
-    missing.forEach(function (m) {
-      html += '<tr><td>' + esc(m.teacher) + '</td><td>' +
-        m.missing.map(function (f) { return esc(fieldNames[f] || f); }).join('、') + '</td></tr>';
-    });
-    html += '</tbody></table>';
-    if (session.role === 'HR') {
-      html += '<p class="note">請去「全部老師資料」撳入老師主檔補返（只限 HR）。</p>';
-    }
-  }
-  html += '</div>';
-  body.innerHTML = html;
-}
-
-// ---------------------------------------------------------------------------
-// §11. 全部老師資料頁（只限 HR）— getTeachers ＋ getTeachersPrivate ＋ contracts
-// ---------------------------------------------------------------------------
-var teachersCache = null;
-// Sanko 固定堂費即時值（由老師記錄 fixedLessonRate 讀，預設 $300；
-// 出合約頁生成合約嗰陣用呢個數，唔寫死 $300。老師詳細頁改完費率會同步更新呢度。）
-var sankoRateLive = 300;
-
-function renderTeachers() {
-  var v = viewEl(
-    '<h2>全部老師資料</h2>' +
-    '<p class="note">只限 HR 睇。全部老師一頁睇晒；撳入去睇詳細＋合約＋敏感資料。離職老師唔計薪、唔出糧單，歷史糧單保留。</p>' +
-    '<p><input type="search" id="teacher-search" placeholder="搜尋老師名／科目／別名…" class="search"> ' +
-    '<select id="teacher-filter"><option value="">全部狀態</option><option value="active">在職</option><option value="resigned">已離職</option></select></p>' +
-    '<div id="teachers-body">' + viewLoading() + '</div>' +
-    '<div id="teacher-detail"></div>'
-  );
-  $('teacher-search').addEventListener('input', filterTeachers);
-  $('teacher-filter').addEventListener('change', filterTeachers);
-  api('getTeachers', {}).then(function (data) {
-    teachersCache = data;
-    renderTeachersBody(data.teachers || []);
-  }).catch(function (e) {
-    $('teachers-body').innerHTML = viewError(e.message);
-  });
-}
-
-function filterTeachers() {
-  if (!teachersCache) return;
-  var q = ($('teacher-search').value || '').trim().toLowerCase();
-  var f = $('teacher-filter').value;
-  var list = (teachersCache.teachers || []).filter(function (t) {
-    if (f && t.status !== f) return false;
-    if (!q) return true;
-    var hay = [t.payslipName, t.chineseName, (t.subjects || []).join(' '), (t.aliases || []).join(' ')]
-      .join(' ').toLowerCase();
-    return hay.indexOf(q) !== -1;
-  });
-  renderTeachersBody(list);
-}
-
-function renderTeachersBody(list) {
-  var body = $('teachers-body');
-  if (!body) return;
-  var html = '<table class="tbl"><thead><tr><th>老師</th><th>職位</th><th>科目</th>' +
-    '<th>分成／時薪</th><th>入職</th><th>聯絡</th><th>戶口名</th><th>狀態</th><th></th></tr></thead><tbody>';
-  list.forEach(function (t) {
-    html += '<tr><td>' + esc(t.payslipName) + (t.chineseName ? '<br><span class="muted">' + esc(t.chineseName) + '</span>' : '') + '</td>' +
-      '<td>' + esc(t.position || '') + '</td>' +
-      '<td>' + esc((t.subjects || []).join('、')) + '</td>' +
-      '<td>' + esc(t.contractDefaultSplit != null ? '合約預設 ' + Math.round(t.contractDefaultSplit * 100) + '%' : '按課程規則') + '</td>' +
-      '<td>' + esc(t.joinDate || '') + '</td>' +
-      '<td class="muted">撳入睇</td>' +
-      '<td class="muted">撳入睇</td>' +
-      '<td>' + (t.status === 'active' ? '<span class="badge ok">在職</span>' : '<span class="badge bad">已離職</span>') + '</td>' +
-      '<td><button type="button" class="linkbtn" data-teacher-id="' + esc(t.id) + '">詳細</button></td></tr>';
-  });
-  html += '</tbody></table>';
-  html += '<p class="status">共 ' + list.length + ' 位老師。聯絡同戶口名只喺詳細頁顯示（HR 先睇到）。</p>';
-  body.innerHTML = html;
-  body.querySelectorAll('[data-teacher-id]').forEach(function (b) {
-    b.addEventListener('click', function () { loadTeacherDetail(b.getAttribute('data-teacher-id')); });
-  });
-}
-
-function loadTeacherDetail(teacherId) {
-  var t = null;
-  (teachersCache.teachers || []).forEach(function (x) { if (x.id === teacherId) t = x; });
-  var box = $('teacher-detail');
-  if (!t || !box) return;
-  box.innerHTML = viewLoading('載入 ' + t.payslipName + ' 詳細資料…');
-  var privP = api('getTeachersPrivate', { teacherId: teacherId }).catch(function () { return { records: [] }; });
-  var contractsP = api('contracts', { op: 'list', teacher: t.payslipName }).catch(function () { return { files: [], contracts: [] }; });
-  Promise.all([privP, contractsP]).then(function (res) {
-    renderTeacherDetail(t, (res[0].records || [])[0] || {}, res[1]);
-  }).catch(function (e) {
-    box.innerHTML = viewError(e.message);
-  });
-}
-
-var PRIVATE_FIELD_LABELS = {
-  hkid: '身份證號碼', bankAccountName: '戶口名', bankAccountNumber: '出糧戶口號碼',
-  address: '地址', dateOfBirth: '出生日期', email: '電郵', phone: '電話',
-  sex: '性別（M／F）', maritalStatus: '婚姻狀況（1 未婚／喪偶／離婚／分居；2 已婚）',
-  spouseName: '配偶姓名', spouseId: '配偶身份證／護照號碼'
-};
-
-function renderTeacherDetail(t, priv, contractsRes) {
-  var box = $('teacher-detail');
-  if (!box) return;
-  var html = '<div class="detail-card"><h3>' + esc(t.payslipName) + '　' +
-    (t.status === 'active' ? '<span class="badge ok">在職</span>' : '<span class="badge bad">已離職</span>') + '</h3>';
-  html += '<p>職位：' + esc(t.position || '') + '　科目：' + esc((t.subjects || []).join('、')) +
-    '　入職：' + esc(t.joinDate || '') + '　別名：' + esc((t.aliases || []).join('、') || '—') + '</p>';
-  if (t.notes) html += '<p class="note">備註：' + esc(t.notes) + '</p>';
-
-  // 離職開關：撳落去即刻經後端 setTeacherStatus 改狀態，成功先轉。
-  html += '<p><strong>標記離職／恢復在職：</strong> ' +
-    (t.status === 'active' ? '而家係在職。' : '而家係已離職（唔計薪、唔出糧單，歷史糧單保留）。') +
-    '<br><button type="button" id="teacher-status-toggle" class="btn">' +
-    (t.status === 'active' ? '標記離職' : '恢復在職') + '</button> ' +
-    '<span class="status" id="teacher-status"></span></p>';
-
-  // 固定堂費：有 fixedLessonRate 嘅老師先顯示（而家得 Sanko Tsang $300）。
-  // HR 專用（呢頁本身只限 HR，董事入唔到）。改完只影響之後計嘅月份。
-  if (t.fixedLessonRate != null) {
-    var curRate = Number(t.fixedLessonRate);
-    html += '<p><strong>固定堂費（網上）：</strong> <span id="teacher-rate-current">而家 $' + curRate + '／堂。</span>' +
-      '<br><label>新費率 $ <input type="number" id="teacher-rate-input" min="1" step="1" value="' + curRate + '" style="width:6em"></label>／堂 ' +
-      '<button type="button" id="teacher-rate-save" class="btn">儲存費率</button> ' +
-      '<span class="status" id="teacher-rate-status"></span>' +
-      '<br><span class="note">改完只影響之後計嘅月份（下次計糧／上傳嗰陣用新費率）；已鎖定／已入表嘅月份唔會自動重計，要重開月份再重計。Sanko 網上所有堂一律用呢個費率，唔扣手續費，唔計入數學累計。</span></p>';
-  }
-
-  // 敏感資料（只限 HR；後端經 PRIVATE_FOLDER_ID 讀，董事永遠收唔到）。
-  html += '<h4>敏感資料（只限 HR，唔會顯示俾董事）</h4>' +
-    '<p class="note">身份證、銀行戶口、地址、出生日期等個人資料絕對唔可以俾第二個系統／其他人；呢度只係 HR 人手核對後逐位填。</p>';
-  html += '<table class="tbl small"><tbody>';
-  Object.keys(PRIVATE_FIELD_LABELS).forEach(function (f) {
-    var val = priv[f];
-    html += '<tr><th>' + esc(PRIVATE_FIELD_LABELS[f]) + '</th><td>' +
-      '<input type="' + (f === 'hkid' || f === 'bankAccountNumber' || f === 'spouseId' ? 'password' : 'text') +
-      '" data-priv-field="' + esc(f) + '" value="' + esc(val == null ? '' : val) + '" placeholder="未填">' +
-      (val ? ' <span class="muted">已填</span>' : ' <span class="muted">未填</span>') + '</td></tr>';
-  });
-  html += '</tbody></table>' +
-    '<button type="button" id="priv-save" class="btn">儲存敏感資料</button> ' +
-    '<span class="status" id="priv-save-status"></span>';
-
-  // 合約正本。
-  var files = contractsRes.files || [];
-  var metas = contractsRes.contracts || t.contracts || [];
-  html += '<h4>合約檔案（正本）</h4>';
-  if (!files.length && !metas.length) html += '<p class="status">未有合約檔案。</p>';
-  if (metas.length) {
-    html += '<table class="tbl small"><thead><tr><th>生效日期</th><th>渠道</th><th>備註</th></tr></thead><tbody>';
-    metas.forEach(function (c) {
-      html += '<tr><td>' + esc(c.effectiveDate || '') + '</td><td>' + esc(c.channel || '') + '</td><td>' + esc(c.note || '') + '</td></tr>';
-    });
-    html += '</tbody></table>';
-  }
-  if (files.length) {
-    html += '<ul>' + files.map(function (f) {
-      return '<li>' + esc(f.fileName) + '（' + esc(f.mimeType || '') + '，' + fmt(f.size) + ' bytes）' +
-        ' <button type="button" class="linkbtn" data-contract-download="' + esc(f.fileId) + '">下載</button>' +
-        ' <button type="button" class="linkbtn" data-contract-delete="' + esc(f.fileId) + '">刪除</button></li>';
-    }).join('') + '</ul>';
-  }
-  html += '<p><label class="file-label">上傳合約正本（PDF／Word／相片）<input type="file" id="contract-upload" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"></label> ' +
-    '<label>生效日期 <input type="date" id="contract-effective"></label> ' +
-    '<label>渠道 <select id="contract-channel"><option value="online">網上</option><option value="inperson">實體</option><option value="fixed">固定項目</option></select></label> ' +
-    '<span class="status" id="contract-upload-status"></span></p>' +
-    '<p class="note">上傳相片唔會自動讀出資料：身份證、銀行戶口、MPF 一律唔會由上傳檔案抽出；科目／分成等資料由 HR 喺介面人手核對後先寫入。</p>';
-
-  // 抄分成：去「其他課程」加規則（嗰頁撳「寫入規則檔」即刻寫入）。
-  html += '<p><button type="button" class="btn" id="copy-split-btn">抄返其他老師嘅分成（去「其他課程」加規則）</button></p>';
-  html += '</div>';
-  box.innerHTML = html;
-
-  $('priv-save').addEventListener('click', function () {
-    var fields = {};
-    box.querySelectorAll('[data-priv-field]').forEach(function (inp) {
-      fields[inp.getAttribute('data-priv-field')] = inp.value;
-    });
-    var st = $('priv-save-status');
-    if (st) st.textContent = '儲存緊…';
-    api('saveTeachersPrivate', { teacherId: t.id, fields: fields }).then(function (res) {
-      if (st) st.textContent = '已儲存欄位：' + (res.updatedFields || []).join('、') + '（值唔記入改動記錄）。';
-    }).catch(function (e) {
-      if (st) st.textContent = '儲存失敗：' + e.message;
-    });
-  });
-
-  var statusBtn = $('teacher-status-toggle');
-  if (statusBtn) statusBtn.addEventListener('click', function () {
-    var newStatus = t.status === 'active' ? 'resigned' : 'active';
-    if (!confirm(newStatus === 'resigned'
-      ? '確定將 ' + t.payslipName + ' 標記為已離職？之後唔會計薪、唔出糧單（歷史糧單保留）。'
-      : '確定將 ' + t.payslipName + ' 恢復為在職？')) return;
-    var st = $('teacher-status');
-    if (st) st.textContent = '改緊狀態…';
-    api('setTeacherStatus', { tutorId: t.id, status: newStatus }).then(function (res) {
-      if (st) st.textContent = '已改為' + (res.status === 'active' ? '在職' : '已離職') + '。';
-      (teachersCache.teachers || []).forEach(function (x) { if (x.id === t.id) x.status = res.status; });
-      t.status = res.status;
-      loadTeacherDetail(t.id);
-      filterTeachers();
-    }).catch(function (e) {
-      if (st) st.textContent = '改狀態失敗：' + e.message;
-    });
-  });
-
-  // 固定堂費儲存：撳落去即刻經後端 setTeacherRate 改費率，成功先更新畫面。
-  var rateSaveBtn = $('teacher-rate-save');
-  if (rateSaveBtn) rateSaveBtn.addEventListener('click', function () {
-    var inp = $('teacher-rate-input');
-    var val = inp ? Number(inp.value) : NaN;
-    var st = $('teacher-rate-status');
-    if (!isFinite(val) || val <= 0) {
-      if (st) st.textContent = '費率要係正數（例如 300）。';
-      return;
-    }
-    if (val === Number(t.fixedLessonRate)) {
-      if (st) st.textContent = '費率無變，唔使儲存。';
-      return;
-    }
-    if (!confirm('確定將 ' + t.payslipName + ' 嘅固定堂費由 $' + t.fixedLessonRate + ' 改為 $' + val +
-      '／堂？只影響之後計嘅月份，已鎖定／已入表嘅月份唔會自動重計。')) return;
-    if (st) st.textContent = '儲存緊…';
-    api('setTeacherRate', { tutorId: t.id, fixedLessonRate: val }).then(function (res) {
-      if (st) st.textContent = '已儲存：固定堂費 $' + res.fixedLessonRate + '／堂' +
-        (res.rulesSynced ? '（同步更新 ' + res.rulesSynced + ' 條固定金額規則）' : '') + '。只影響之後計嘅月份。';
-      var cur = $('teacher-rate-current');
-      if (cur) cur.textContent = '而家 $' + res.fixedLessonRate + '／堂。';
-      (teachersCache.teachers || []).forEach(function (x) { if (x.id === t.id) x.fixedLessonRate = res.fixedLessonRate; });
-      t.fixedLessonRate = res.fixedLessonRate;
-      if (t.payslipName === 'Sanko Tsang' || t.id === 'sanko-tsang') sankoRateLive = res.fixedLessonRate;
-    }).catch(function (e) {
-      if (st) st.textContent = '儲存失敗：' + e.message;
-    });
-  });
-
-  var cu = $('contract-upload');
-  if (cu) cu.addEventListener('change', function () {
-    var f = cu.files && cu.files[0];
-    if (!f) return;
-    var st = $('contract-upload-status');
-    if (st) st.textContent = '上傳緊…';
-    readFileAsBase64(f).then(function (b64) {
-      return api('contracts', {
-        op: 'upload', teacher: t.payslipName, fileName: f.name,
-        mimeType: f.type || 'application/octet-stream', contentBase64: b64,
-        channel: $('contract-channel').value,
-        effectiveDate: $('contract-effective').value || null
-      });
-    }).then(function () {
-      if (st) st.textContent = '已上傳。';
-      loadTeacherDetail(t.id);
-    }).catch(function (e) {
-      if (st) st.textContent = '上傳失敗：' + e.message;
-    });
-  });
-  box.querySelectorAll('[data-contract-download]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      api('contracts', { op: 'download', teacher: t.payslipName, fileId: b.getAttribute('data-contract-download') })
-        .then(function (res) { window.open(res.downloadUrl, '_blank'); })
-        .catch(function (e) { alert('下載失敗：' + e.message); });
-    });
-  });
-  box.querySelectorAll('[data-contract-delete]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      if (!confirm('刪除呢份合約正本？')) return;
-      api('contracts', { op: 'delete', teacher: t.payslipName, fileId: b.getAttribute('data-contract-delete') })
-        .then(function () { loadTeacherDetail(t.id); })
-        .catch(function (e) { alert('刪除失敗：' + e.message); });
-    });
-  });
-  var csb = $('copy-split-btn');
-  if (csb) csb.addEventListener('click', function () { showView('courses'); });
-}
-
-// ---------------------------------------------------------------------------
-// §12. 出合約頁（只限 HR）— contracts action ＋ 前端合約生成
-//      上傳身份證相唔會自動讀出資料；身份證、銀行戶口、MPF 一律唔抽出、
-//      唔喺畫面顯示。合約生成只用 HR 人手入嘅資料。
+// §16. 出合約（只限 HR）— HR 影身份證上傳或人手入資料、入出糧戶口號碼同戶口名、
+//      揀科目，App 按科目計法自動出合約。範本：Think.Math Group Limited，
+//      Director Leung Charn Pong Edward，3 頁，第 3 節按科目計法。
+//      唔會做的事：身份證相唔會自動讀出姓名／身份證號碼／銀行戶口／MPF；
+//      呢頁唔會顯示身份證號碼、銀行戶口號碼、MPF。銀行戶口號碼只係用嚟寫入
+//      合約文件本身，輸入嗰陣會遮住，唔會喺畫面其他地方顯示。
 // ---------------------------------------------------------------------------
 var CONTRACT_SUBJECTS = [
   '小學數學', '中學數學', '小學中文', '中學中文', '小學英文', '中學英文',
@@ -1804,41 +2508,41 @@ var CONTRACT_SUBJECTS = [
 
 function renderContracts() {
   var v = viewEl(
-    '<h2>出合約</h2>' +
-    '<p class="note">HR 影身份證上傳或人手入資料、入出糧戶口號碼同戶口名、揀科目，App 按科目計法自動出合約。範本：Think.Math Group Limited，Director Leung Charn Pong Edward，3 頁，第 3 節按科目計法。</p>' +
-    '<p class="note"><strong>唔會做的事：</strong>上傳嘅身份證相唔會自動讀出姓名／身份證號碼／銀行戶口／MPF；呢頁唔會顯示身份證號碼、銀行戶口號碼、MPF。銀行戶口號碼只係用嚟寫入合約文件本身，輸入嗰陣會遮住，唔會喺畫面其他地方顯示。</p>' +
-    '<div class="form-grid">' +
-    '<label>老師姓名 <input id="ct-teacher" type="text" placeholder="例如：陳大文"></label>' +
-    '<label>身份證上英文名 <input id="ct-idname" type="text" placeholder="合約上嘅英文全名"></label>' +
-    '<label>生效日期 <input id="ct-effective" type="date"></label>' +
-    '<label>渠道 <select id="ct-channel"><option value="online">網上</option><option value="inperson">實體</option></select></label>' +
-    '<label>戶口名 <input id="ct-bankname" type="text" placeholder="出糧戶口名"></label>' +
-    '<label>出糧戶口號碼 <input id="ct-bankno" type="password" autocomplete="off" placeholder="輸入後會遮住，唔會顯示"></label>' +
+    '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="file-signature" class="w-5 h-5 text-indigo-600"></i> 出合約</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">HR 影身份證上傳或人手入資料、入出糧戶口號碼同戶口名、揀科目，App 按科目計法自動出合約。範本：Think.Math Group Limited，Director Leung Charn Pong Edward，3 頁，第 3 節按科目計法。</p>' +
+    '<p class="text-xs text-slate-500 mt-1"><strong>唔會做的事：</strong>上傳嘅身份證相唔會自動讀出姓名／身份證號碼／銀行戶口／MPF；呢頁唔會顯示身份證號碼、銀行戶口號碼、MPF。銀行戶口號碼只係用嚟寫入合約文件本身，輸入嗰陣會遮住，唔會喺畫面其他地方顯示。</p>' +
+    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">' +
+    '<label class="block text-xs font-semibold text-slate-700">老師姓名 <input id="ct-teacher" type="text" placeholder="例如：陳大文" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">身份證上英文名 <input id="ct-idname" type="text" placeholder="合約上嘅英文全名" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">生效日期 <input id="ct-effective" type="date" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">渠道 <select id="ct-channel" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal bg-white"><option value="online">網上</option><option value="inperson">實體</option></select></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">戶口名 <input id="ct-bankname" type="text" placeholder="出糧戶口名" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">出糧戶口號碼 <input id="ct-bankno" type="password" autocomplete="off" placeholder="輸入後會遮住，唔會顯示" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '</div>' +
-    '<h3>科目及計法（每科揀一種）</h3>' +
-    '<div id="ct-subjects"></div>' +
-    '<p><button type="button" id="ct-add-subject" class="btn">加一科</button></p>' +
-    '<p><button type="button" id="ct-generate" class="btn primary">生成合約（預覽）</button> ' +
-    '<span class="status" id="ct-status"></span></p>' +
+    '<h3 class="text-sm font-bold text-slate-900 mt-5">科目及計法（每科揀一種）</h3>' +
+    '<div id="ct-subjects" class="space-y-2 mt-2"></div>' +
+    '<p class="mt-2"><button type="button" id="ct-add-subject" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition">加一科</button></p>' +
+    '<p class="mt-3"><button type="button" id="ct-generate" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">生成合約（預覽）</button> ' +
+    '<span class="text-xs text-slate-500" id="ct-status"></span></p>' +
     '<div id="ct-preview"></div>'
   );
   var subjBox = $('ct-subjects');
   function subjectRow() {
     var div = document.createElement('div');
-    div.className = 'subject-row';
+    div.className = 'subject-row flex flex-wrap items-center gap-2';
     div.innerHTML =
-      '<select class="ct-subject">' + CONTRACT_SUBJECTS.map(function (s) {
+      '<select class="ct-subject px-2.5 py-2 border border-slate-300 rounded-lg text-sm bg-white">' + CONTRACT_SUBJECTS.map(function (s) {
         return '<option value="' + esc(s) + '">' + esc(s) + '</option>';
       }).join('') + '</select> ' +
-      '<select class="ct-method">' +
+      '<select class="ct-method px-2.5 py-2 border border-slate-300 rounded-lg text-sm bg-white">' +
       '<option value="progressive">小學數學累進（≤15 堂 50%、16–35 堂 55%、≥36 堂 60%）</option>' +
       '<option value="fixed60">固定分成 60%</option>' +
       '<option value="fixed70">固定分成 70%</option>' +
       '<option value="hourly">時薪制（請喺備註寫時薪）</option>' +
       '<option value="fixedamount">固定每堂（請喺備註寫金額）</option>' +
       '</select> ' +
-      '<input type="text" class="ct-note" placeholder="備註（例如時薪／固定金額／年級）"> ' +
-      '<button type="button" class="linkbtn ct-remove">刪除呢科</button>';
+      '<input type="text" class="ct-note flex-1 min-w-40 px-2.5 py-2 border border-slate-300 rounded-lg text-sm" placeholder="備註（例如時薪／固定金額／年級）"> ' +
+      '<button type="button" class="ct-remove text-xs text-rose-600 hover:underline">刪除呢科</button>';
     div.querySelector('.ct-remove').addEventListener('click', function () { div.remove(); });
     return div;
   }
@@ -1854,6 +2558,7 @@ function renderContracts() {
     });
     if (!teachersCache) teachersCache = data;
   }).catch(function () { /* 攞唔到就用預設 $300 */ });
+  refreshIcons();
 }
 
 function generateContract() {
@@ -1890,40 +2595,38 @@ function generateContract() {
   html += '<h4>1. 職責</h4><p>導師按公司安排授課，使用自備教材（如合約另有註明除外），按出席計酬。</p>';
   html += '<h4>2. 支薪</h4><p>每月計糧一次，出糧日為下個月 7 號。出糧戶口名：' + esc(bankName || '（未填）') +
     '。戶口號碼已記錄喺合約文件，唔會喺 App 畫面顯示。</p>';
-  html += '<h4>3. 各科計法</h4><table class="tbl small"><thead><tr><th>科目</th><th>計法</th><th>備註</th></tr></thead><tbody>';
+  html += '<h4>3. 各科計法</h4><table class="w-full text-left border-collapse text-xs sm:text-sm"><thead><tr class="border-b border-slate-300"><th class="py-2 pr-2">科目</th><th class="py-2 pr-2">計法</th><th class="py-2">備註</th></tr></thead><tbody>';
   subjects.forEach(function (s) {
-    html += '<tr><td>' + esc(s.subject) + '</td><td>' + esc(methodText[s.method] || s.method) + '</td><td>' + esc(s.note) + '</td></tr>';
+    html += '<tr class="border-b border-slate-100"><td class="py-2 pr-2">' + esc(s.subject) + '</td><td class="py-2 pr-2">' + esc(methodText[s.method] || s.method) + '</td><td class="py-2">' + esc(s.note) + '</td></tr>';
   });
   html += '</tbody></table>';
   html += '<p>註：學費先扣信用卡手續費（每宗交易 3.4%＋$2.35，按實際收款計），再按上面分成計。Sanko Tsang 例外：網上所有堂一律固定 $' + sankoRateLive + '／堂，唔扣手續費，唔計入數學累計；學生 Curtis Kwok 嘅堂全部排除。</p>';
   html += '<h4>4. 其他</h4><p>導師為自僱人士，強積金自理（糧單不列 MPF）。本合約一式兩份，雙方各執一份。</p>';
   html += '<p>公司代表：Leung Charn Pong Edward（Director，Think.Math Group Limited）</p>';
   html += '<p>導師簽署：____________________　日期：' + esc(todayStr) + '</p>';
-  html += '<p class="note">呢份係 App 生成嘅合約草稿，請 HR 核對後先列印／上傳做正本。銀行戶口號碼只會出現喺列印出嚟嘅文件，唔會喺 App 畫面顯示。</p>';
+  html += '<p class="text-xs text-slate-500">呢份係 App 生成嘅合約草稿，請 HR 核對後先列印／上傳做正本。銀行戶口號碼只會出現喺列印出嚟嘅文件，唔會喺 App 畫面顯示。</p>';
   html += '</div>';
   // 銀行戶口號碼只寫入列印文件，唔寫入畫面 HTML（避免喺 DOM 留低）。
   var preview = $('ct-preview');
   preview.innerHTML = html +
-    '<div class="actions"><button type="button" id="ct-print" class="btn primary">列印／存 PDF</button> ' +
-    '<button type="button" id="ct-upload" class="btn">上傳呢份合約做正本</button> ' +
-    '<span class="status" id="ct-upload-status"></span></div>';
+    '<div class="flex flex-wrap gap-2 mt-3"><button type="button" id="ct-print" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">列印／存 PDF</button> ' +
+    '<button type="button" id="ct-upload" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">上傳呢份合約做正本</button> ' +
+    '<span class="text-xs text-slate-500 self-center" id="ct-upload-status"></span></div>';
   if (st) st.textContent = '已生成預覽，請核對。';
   $('ct-print').addEventListener('click', function () {
     var pa = $('print-area');
     pa.innerHTML = $('contract-doc').outerHTML;
-    pa.hidden = false;
     document.body.classList.add('printing');
     window.print();
     setTimeout(function () {
       document.body.classList.remove('printing');
-      pa.hidden = true;
       pa.innerHTML = '';
     }, 500);
   });
   $('ct-upload').addEventListener('click', function () {
     var ust = $('ct-upload-status');
     if (ust) ust.textContent = '請先撳「列印／存 PDF」將合約存做 PDF，然後去「全部老師資料」撳入嗰位老師，喺「合約檔案（正本）」上傳嗰個 PDF。';
-    showView('teachers');
+    switchTab('tutors');
   });
   // 將銀行戶口號碼寫入列印文件嘅隱藏欄（只喺列印嗰陣先出現喺紙上面，唔喺畫面顯示）。
   if (bankNo) {
@@ -1936,7 +2639,7 @@ function generateContract() {
 }
 
 // ---------------------------------------------------------------------------
-// §13. 其他課程頁（只限 HR）
+// §17. 其他課程（只限 HR）
 //      (1) 登記新班（課程名、老師、計法），(2) 黃燈「無合約，人手確認」待辦，
 //      (3) 撳「寫入規則檔」即刻經後端 upsertRule 寫入 split-rules.json，
 //          即時顯示成功／失敗；(4) 匯出規則 JSON 做備份。
@@ -1962,23 +2665,23 @@ function buildRuleFromPending(c) {
 
 function renderCourses() {
   var v = viewEl(
-    '<h2>其他課程</h2>' +
-    '<p class="note">HR 隨時加新班（朗誦班、暑期班等），打課程名、老師、計法，打一次記住，下個月自動計。短期班可停用。</p>' +
-    '<div class="form-grid">' +
-    '<label>課程名 <input id="oc-course" type="text" placeholder="例如：朗誦班（P1–P3）"></label>' +
-    '<label>老師 <input id="oc-teacher" type="text" placeholder="老師正式名"></label>' +
-    '<label>計法 <select id="oc-method">' +
+    '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="plus-square" class="w-5 h-5 text-indigo-600"></i> 其他課程</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">HR 隨時加新班（朗誦班、暑期班等），打課程名、老師、計法，打一次記住，下個月自動計。短期班可停用。</p>' +
+    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">' +
+    '<label class="block text-xs font-semibold text-slate-700">課程名 <input id="oc-course" type="text" placeholder="例如：朗誦班（P1–P3）" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">老師 <input id="oc-teacher" type="text" placeholder="老師正式名" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">計法 <select id="oc-method" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal bg-white">' +
     '<option value="split">分 %（固定分成）</option>' +
     '<option value="hourly">時薪制</option>' +
     '<option value="fixed">固定每堂</option>' +
     '</select></label>' +
-    '<label>數值 <input id="oc-value" type="number" min="0" step="1" placeholder="分 % 填 60／70；時薪／固定填金額"></label>' +
-    '<label>每堂學費 <input id="oc-fee" type="number" min="0" step="1" placeholder="例如 380（唔填就由報表攞）"></label>' +
-    '<label>有合約？ <select id="oc-contract"><option value="yes">有合約</option><option value="no">無合約</option></select></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">數值 <input id="oc-value" type="number" min="0" step="1" placeholder="分 % 填 60／70；時薪／固定填金額" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">每堂學費 <input id="oc-fee" type="number" min="0" step="1" placeholder="例如 380（唔填就由報表攞）" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">有合約？ <select id="oc-contract" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal bg-white"><option value="yes">有合約</option><option value="no">無合約</option></select></label>' +
     '</div>' +
-    '<p><button type="button" id="oc-add" class="btn primary">加入待辦清單</button> ' +
-    '<button type="button" id="oc-export" class="btn">匯出規則 JSON（俾後端管理員加入）</button> ' +
-    '<span class="status" id="oc-status"></span></p>' +
+    '<p class="mt-3"><button type="button" id="oc-add" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">加入待辦清單</button> ' +
+    '<button type="button" id="oc-export" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">匯出規則 JSON（俾後端管理員加入）</button> ' +
+    '<span class="text-xs text-slate-500" id="oc-status"></span></p>' +
     '<div id="oc-list"></div>'
   );
   $('oc-add').addEventListener('click', function () {
@@ -2009,32 +2712,34 @@ function renderCourses() {
     if (st) st.textContent = '已匯出 ' + rules.length + ' 條規則 JSON（備份用；正式寫入請撳每行嘅「寫入規則檔」）。';
   });
   renderPendingCourses();
+  refreshIcons();
 }
 
 function renderPendingCourses() {
   var box = $('oc-list');
   if (!box) return;
   if (!pendingCourses.length) {
-    box.innerHTML = '<p class="status">未有待辦新班。</p>';
+    box.innerHTML = '<p class="text-xs text-slate-500 mt-3">未有待辦新班。</p>';
     return;
   }
-  var html = '<table class="tbl"><thead><tr><th>課程</th><th>老師</th><th>計法</th><th>數值</th>' +
-    '<th>學費／堂</th><th>合約</th><th>狀態</th><th></th></tr></thead><tbody>';
+  var html = '<div class="overflow-x-auto mt-3"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
+    '<th class="py-2 px-2">課程</th><th class="py-2 px-2">老師</th><th class="py-2 px-2">計法</th><th class="py-2 px-2 text-right">數值</th>' +
+    '<th class="py-2 px-2 text-right">學費／堂</th><th class="py-2 px-2">合約</th><th class="py-2 px-2">狀態</th><th class="py-2 px-2"></th></tr></thead><tbody>';
   pendingCourses.forEach(function (c, i) {
     var methodText = c.method === 'split' ? '固定分成 ' + c.value + '%'
       : c.method === 'hourly' ? '時薪 $' + c.value + '／小時' : '固定 $' + c.value + '／堂';
-    html += '<tr><td>' + esc(c.course) + '</td><td>' + esc(c.tutor) + '</td><td>' + esc(methodText) + '</td>' +
-      '<td class="num">' + fmt(c.value) + '</td>' +
-      '<td class="num">' + (c.fee != null ? money(c.fee) : '—') + '</td>' +
-      '<td>' + (c.hasContract ? '有合約' : '<span class="badge warn">無合約，人手確認</span>') + '</td>' +
-      '<td>' + (c.confirmed ? '<span class="badge ok">已寫入規則檔' + (c.appRuleId != null ? '（appRuleId ' + c.appRuleId + '）' : '') + '</span>' : '<span class="badge warn">未寫入規則檔</span>') +
+    html += '<tr class="border-b border-slate-100"><td class="py-2 px-2 font-medium text-slate-800">' + esc(c.course) + '</td><td class="py-2 px-2">' + esc(c.tutor) + '</td><td class="py-2 px-2">' + esc(methodText) + '</td>' +
+      '<td class="py-2 px-2 text-right">' + fmt(c.value) + '</td>' +
+      '<td class="py-2 px-2 text-right">' + (c.fee != null ? money(c.fee) : '—') + '</td>' +
+      '<td class="py-2 px-2">' + (c.hasContract ? '有合約' : '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-700">無合約，人手確認</span>') + '</td>' +
+      '<td class="py-2 px-2">' + (c.confirmed ? '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-emerald-100 text-emerald-700">已寫入規則檔' + (c.appRuleId != null ? '（appRuleId ' + c.appRuleId + '）' : '') + '</span>' : '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-700">未寫入規則檔</span>') +
       (c.active ? '' : '（已停用）') + '</td>' +
-      '<td>' +
-      (!c.confirmed ? '<button type="button" class="linkbtn" data-oc-confirm="' + i + '">寫入規則檔</button> ' : '') +
-      '<button type="button" class="linkbtn" data-oc-toggle="' + i + '">' + (c.active ? '停用' : '恢復') + '</button> ' +
-      '<button type="button" class="linkbtn" data-oc-del="' + i + '">刪除</button></td></tr>';
+      '<td class="py-2 px-2 whitespace-nowrap">' +
+      (!c.confirmed ? '<button type="button" class="text-indigo-600 hover:underline text-xs" data-oc-confirm="' + i + '">寫入規則檔</button> ' : '') +
+      '<button type="button" class="text-slate-600 hover:underline text-xs" data-oc-toggle="' + i + '">' + (c.active ? '停用' : '恢復') + '</button> ' +
+      '<button type="button" class="text-rose-600 hover:underline text-xs" data-oc-del="' + i + '">刪除</button></td></tr>';
   });
-  html += '</tbody></table>';
+  html += '</tbody></table></div>';
   box.innerHTML = html;
   box.querySelectorAll('[data-oc-confirm]').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -2068,41 +2773,50 @@ function renderPendingCourses() {
 }
 
 // ---------------------------------------------------------------------------
-// §14. 設定頁（只限 HR）— 開戶口（createUser）＋ 改動記錄 ＋ 公司設定
+// §18. 設定（只限 HR）— 開戶口（createUser）＋ 重設密碼 ＋ 停用／啟用 ＋
+//      公司設定 ＋ 改動記錄
 // ---------------------------------------------------------------------------
 function renderSettings() {
   var v = viewEl(
-    '<h2>設定</h2>' +
-    '<h3>登入帳號管理（開戶口）</h3>' +
-    '<p class="note">幫新人開帳號（用戶名＋密碼）。密碼只存加鹽雜湊，唔存明文，唔會喺呢度顯示。</p>' +
-    '<div class="form-grid">' +
-    '<label>新用戶名 <input id="su-username" type="text" autocomplete="off"></label>' +
-    '<label>新密碼（最少 4 位） <input id="su-password" type="password" autocomplete="new-password"></label>' +
-    '<label>角色 <select id="su-role"><option value="HR">HR</option><option value="director">董事</option></select></label>' +
-    '<label>Google 電郵（第一重登入用） <input id="su-email" type="email" placeholder="例如：xxx@gmail.com（可留空，之後補）"></label>' +
+    '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="settings" class="w-5 h-5 text-indigo-600"></i> 設定</h2>' +
+    '<h3 class="text-sm font-bold text-slate-900 mt-5">登入帳號管理（開戶口）</h3>' +
+    '<p class="text-xs text-slate-500 mt-1">幫新人開帳號（用戶名＋密碼）。密碼只存加鹽雜湊，唔存明文，唔會喺呢度顯示。</p>' +
+    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">' +
+    '<label class="block text-xs font-semibold text-slate-700">新用戶名 <input id="su-username" type="text" autocomplete="off" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">新密碼（最少 4 位） <input id="su-password" type="password" autocomplete="new-password" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">角色 <select id="su-role" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal bg-white"><option value="HR">HR</option><option value="director">董事</option></select></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">Google 電郵（第一重登入用） <input id="su-email" type="email" placeholder="例如：xxx@gmail.com（可留空，之後補）" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '</div>' +
-    '<p><button type="button" id="su-create" class="btn primary">開戶口</button> ' +
-    '<span class="status" id="su-status"></span></p>' +
-    '<h3>重設密碼</h3>' +
-    '<p class="note">幫現有帳號重設密碼（新密碼只存加鹽雜湊，唔存明文；改動記錄只記邊個帳號重設咗，唔記密碼值）。</p>' +
-    '<div class="form-grid">' +
-    '<label>用戶名 <input id="rp-username" type="text" autocomplete="off" placeholder="例如：Biki"></label>' +
-    '<label>新密碼（最少 4 位） <input id="rp-password" type="password" autocomplete="new-password"></label>' +
+    '<p class="mt-3"><button type="button" id="su-create" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">開戶口</button> ' +
+    '<span class="text-xs text-slate-500" id="su-status"></span></p>' +
+    '<h3 class="text-sm font-bold text-slate-900 mt-5">重設密碼</h3>' +
+    '<p class="text-xs text-slate-500 mt-1">幫現有帳號重設密碼（新密碼只存加鹽雜湊，唔存明文；改動記錄只記邊個帳號重設咗，唔記密碼值）。</p>' +
+    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">' +
+    '<label class="block text-xs font-semibold text-slate-700">用戶名 <input id="rp-username" type="text" autocomplete="off" placeholder="例如：Biki" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">新密碼（最少 4 位） <input id="rp-password" type="password" autocomplete="new-password" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '</div>' +
-    '<p><button type="button" id="rp-reset" class="btn">重設密碼</button> ' +
-    '<span class="status" id="rp-status"></span></p>' +
-    '<h3>停用／啟用帳號</h3>' +
-    '<p class="note">停用後該帳號登入會被拒。唔可以停用自己嘅帳號（全公司得一位 HR，停用自己就冇人可以再啟用返）。</p>' +
-    '<div class="form-grid">' +
-    '<label>用戶名 <input id="sa-username" type="text" autocomplete="off" placeholder="例如：Henry"></label>' +
+    '<p class="mt-3"><button type="button" id="rp-reset" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">重設密碼</button> ' +
+    '<span class="text-xs text-slate-500" id="rp-status"></span></p>' +
+    '<h3 class="text-sm font-bold text-slate-900 mt-5">停用／啟用帳號</h3>' +
+    '<p class="text-xs text-slate-500 mt-1">停用後該帳號登入會被拒。唔可以停用自己嘅帳號（全公司得一位 HR，停用自己就冇人可以再啟用返）。</p>' +
+    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">' +
+    '<label class="block text-xs font-semibold text-slate-700">用戶名 <input id="sa-username" type="text" autocomplete="off" placeholder="例如：Henry" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '</div>' +
-    '<p><button type="button" id="sa-deactivate" class="btn">停用</button> ' +
-    '<button type="button" id="sa-activate" class="btn">啟用</button> ' +
-    '<span class="status" id="sa-status"></span></p>' +
-    '<h3>公司設定</h3>' +
-    '<div id="company-box">' + viewLoading() + '</div>' +
-    '<h3>改動記錄（只限 HR）</h3>' +
-    '<div id="changelog-box">' + viewLoading() + '</div>'
+    '<p class="mt-3"><button type="button" id="sa-deactivate" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">停用</button> ' +
+    '<button type="button" id="sa-activate" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">啟用</button> ' +
+    '<span class="text-xs text-slate-500" id="sa-status"></span></p>' +
+    '<h3 class="text-sm font-bold text-slate-900 mt-5">學生年級（上次確認記錄）</h3>' +
+    '<p class="text-xs text-slate-500 mt-1">時薪課程（例如 Leo Science-031）按年級計，TP 匯出無年級欄。呢度只係「上次確認」記錄，等上傳嗰陣提示可以預填（例如「上次係 P4」），唔係計數依據——每次上傳 App 都會再問一次，唔會自動用返舊年級，因為學生每年升班。只存學生名同年級，唔存其他資料。</p>' +
+    '<div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">' +
+    '<label class="block text-xs font-semibold text-slate-700">學生名 <input id="sg-name" type="text" autocomplete="off" placeholder="輸入學生名" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">年級 <select id="sg-grade" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal bg-white">' + gradeOptionsHtml('') + '</select></label>' +
+    '<div class="flex items-end"><button type="button" id="sg-save" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">儲存</button> ' +
+    '<span class="text-xs text-slate-500 ml-2" id="sg-status"></span></div></div>' +
+    '<div id="sg-list" class="mt-2">' + viewLoading() + '</div>' +
+    '<h3 class="text-sm font-bold text-slate-900 mt-5">公司設定</h3>' +
+    '<div id="company-box" class="mt-2">' + viewLoading() + '</div>' +
+    '<h3 class="text-sm font-bold text-slate-900 mt-5">改動記錄（只限 HR）</h3>' +
+    '<div id="changelog-box" class="mt-2">' + viewLoading() + '</div>'
   );
   $('su-create').addEventListener('click', function () {
     var username = $('su-username').value.trim();
@@ -2153,15 +2867,59 @@ function renderSettings() {
   }
   $('sa-deactivate').addEventListener('click', function () { setUserActive(false); });
   $('sa-activate').addEventListener('click', function () { setUserActive(true); });
+  // 學生年級（上次確認記錄）：載入列表、儲存／更新。
+  function loadStudentGradesList() {
+    var box = $('sg-list');
+    if (!box) return;
+    api('getStudentGrades', {}).then(function (data) {
+      var grades = data.grades || [];
+      if (!grades.length) {
+        box.innerHTML = '<p class="text-xs text-slate-500">未有學生年級記錄。第一次上傳時薪課程嗰陣，App 會問你每個學生咩年級，確認咗之後會自動記低喺呢度。</p>';
+        return;
+      }
+      var html = '<div class="overflow-x-auto max-h-64 overflow-y-auto"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200"><th class="py-2 px-2">學生</th><th class="py-2 px-2">上次年級</th><th class="py-2 px-2"></th></tr></thead><tbody>';
+      grades.forEach(function (g) {
+        html += '<tr class="border-b border-slate-100"><td class="py-2 px-2">' + esc(g.student) + '</td><td class="py-2 px-2">' + esc(g.grade) + '</td>' +
+          '<td class="py-2 px-2"><button type="button" class="sg-edit text-indigo-600 hover:text-indigo-800 font-medium" data-sg-student="' + esc(g.student) + '" data-sg-grade="' + esc(g.grade) + '">改</button></td></tr>';
+      });
+      html += '</tbody></table></div><p class="text-xs text-slate-500 mt-1">共 ' + fmt(grades.length) + ' 位學生。撳「改」會將學生名同年級填返入上面，改完撳儲存。</p>';
+      box.innerHTML = html;
+      box.querySelectorAll('.sg-edit').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          $('sg-name').value = btn.getAttribute('data-sg-student') || '';
+          $('sg-grade').value = btn.getAttribute('data-sg-grade') || '';
+          $('sg-name').focus();
+        });
+      });
+    }).catch(function (e) {
+      box.innerHTML = viewError(e.message);
+    });
+  }
+  loadStudentGradesList();
+  $('sg-save').addEventListener('click', function () {
+    var name = $('sg-name').value.trim();
+    var grade = $('sg-grade').value;
+    var st = $('sg-status');
+    if (!name || !grade) { if (st) st.textContent = '請輸入學生名同揀年級。'; return; }
+    if (st) st.textContent = '儲存緊…';
+    api('setStudentGrade', { studentName: name, grade: grade }).then(function (res) {
+      if (st) st.textContent = '已儲存：' + res.student + '（' + res.grade + '）' + (res.isNew ? '。' : '（已更新上次記錄）。');
+      $('sg-name').value = '';
+      $('sg-grade').value = '';
+      loadStudentGradesList();
+    }).catch(function (e) {
+      if (st) st.textContent = '儲存失敗：' + e.message;
+    });
+  });
   // 公司設定：僱主檔案號碼由 Script Property 設定，App 冇 action 改佢；呢度只顯示狀態。
   api('annual', { year: '2026-27' }).then(function (data) {
     var box = $('company-box');
     if (!box) return;
-    box.innerHTML = '<table class="tbl small"><tbody>' +
-      '<tr><th>公司</th><td>' + esc(SCHOOL) + '</td></tr>' +
-      '<tr><th>電話</th><td>' + esc(SCHOOL_PHONE) + '</td></tr>' +
-      '<tr><th>Drive 資料夾</th><td>AI 糧單&amp; APP（ID ' + esc(DRIVE_FOLDER_ID) + '，擁有人 megathink00@gmail.com）</td></tr>' +
-      '<tr><th>僱主檔案號碼（IR56M）</th><td>' + (data.employerFileNoSet ? '已設定' : '未設定') +
+    box.innerHTML = '<table class="w-full text-left border-collapse text-xs sm:text-sm"><tbody>' +
+      '<tr class="border-b border-slate-100"><th class="py-2 pr-2 w-44 text-slate-600 font-medium">公司</th><td class="py-2">' + esc(SCHOOL) + '</td></tr>' +
+      '<tr class="border-b border-slate-100"><th class="py-2 pr-2 text-slate-600 font-medium">電話</th><td class="py-2">' + esc(SCHOOL_PHONE) + '</td></tr>' +
+      '<tr class="border-b border-slate-100"><th class="py-2 pr-2 text-slate-600 font-medium">Drive 資料夾</th><td class="py-2">AI 糧單&amp; APP（ID ' + esc(DRIVE_FOLDER_ID) + '，擁有人 megathink00@gmail.com）</td></tr>' +
+      '<tr><th class="py-2 pr-2 text-slate-600 font-medium">僱主檔案號碼（IR56M）</th><td class="py-2">' + (data.employerFileNoSet ? '已設定' : '未設定') +
       '（到有糧單時再入；由部署嗰陣喺 Apps Script Script Property IR56M_EMPLOYER_FILE_NO 設定，App 冇得改）</td></tr>' +
       '</tbody></table>';
   }).catch(function (e) {
@@ -2173,34 +2931,37 @@ function renderSettings() {
     if (!box) return;
     var entries = data.entries || [];
     if (!entries.length) {
-      box.innerHTML = '<p class="status">未有改動記錄。</p>';
+      box.innerHTML = '<p class="text-xs text-slate-500">未有改動記錄。</p>';
       return;
     }
-    var html = '<table class="tbl small"><thead><tr><th>時間</th><th>動作</th><th>邊個</th><th>詳情</th></tr></thead><tbody>';
+    var html = '<div class="overflow-x-auto max-h-96 overflow-y-auto"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200"><th class="py-2 px-2">時間</th><th class="py-2 px-2">動作</th><th class="py-2 px-2">邊個</th><th class="py-2 px-2">詳情</th></tr></thead><tbody>';
     entries.forEach(function (en) {
-      html += '<tr><td>' + esc((en.at || '').replace('T', ' ').substring(0, 19)) + '</td>' +
-        '<td>' + esc(en.action || '') + '</td><td>' + esc(en.by || '') + '</td><td>' + esc(en.detail || '') + '</td></tr>';
+      html += '<tr class="border-b border-slate-100"><td class="py-2 px-2 whitespace-nowrap">' + esc((en.at || '').replace('T', ' ').substring(0, 19)) + '</td>' +
+        '<td class="py-2 px-2">' + esc(en.action || '') + '</td><td class="py-2 px-2">' + esc(en.by || '') + '</td><td class="py-2 px-2">' + esc(en.detail || '') + '</td></tr>';
     });
-    html += '</tbody></table><p class="status">共 ' + fmt(data.total) + ' 筆，顯示最新 ' + entries.length + ' 筆。</p>';
+    html += '</tbody></table></div><p class="text-xs text-slate-500 mt-1">共 ' + fmt(data.total) + ' 筆，顯示最新 ' + entries.length + ' 筆。</p>';
     box.innerHTML = html;
   }).catch(function (e) {
     var box = $('changelog-box');
     if (box) box.innerHTML = viewError(e.message);
   });
+  refreshIcons();
 }
 
 // ---------------------------------------------------------------------------
-// §15. 初始化
+// §19. 初始化
 // ---------------------------------------------------------------------------
 function init() {
   // 未設定：顯示未設定提示，登入掣保持 disabled。
   if (!CONFIGURED) {
-    $('not-configured').hidden = false;
+    var nc = $('not-configured');
+    if (nc) nc.hidden = false;
     setStatus('google-status', '狀態：未設定 — 後端未部署。');
     setStatus('app-status', '狀態：未設定 — 後端未部署。');
     return;
   }
-  $('not-configured').hidden = true;
+  var nc2 = $('not-configured');
+  if (nc2) nc2.hidden = true;
   if (!GIS_CONFIGURED) {
     setStatus('google-status', '狀態：未設定 OAuth Client ID — 請先完成 Google Cloud／OAuth 設定（CHECKLIST #3），再填 config.js 嘅 OAUTH_CLIENT_ID。第一重 Google 登入暫時用唔到。');
   }
@@ -2211,10 +2972,33 @@ function init() {
     if (e.key === 'Enter') appSignIn();
   });
   $('logout-btn').addEventListener('click', logout);
+  // 頂欄分頁掣
+  document.querySelectorAll('.tab-btn').forEach(function (b) {
+    b.addEventListener('click', function () { switchTab(b.getAttribute('data-tab')); });
+  });
+  // 頂欄月份：轉月份即刻重載當前頁（清快取，唔覆蓋上個月數據）。
+  $('payPeriodInput').addEventListener('change', function (e) {
+    var m = e.target.value;
+    if (!isValidMonth(m)) { e.target.value = state.payPeriod; return; }
+    state.payPeriod = m;
+    monthCache = { month: '', data: null };
+    uploadState.parsed = null;
+    switchTab(state.activeTab);
+  });
+  // 頂欄匯出 AUDIT
+  var expBtn = $('btnExportAuditTop');
+  if (expBtn) expBtn.addEventListener('click', exportAuditExcel);
+  // 新增分成規則 Modal
+  var saveRuleBtn = $('btnSaveRule');
+  if (saveRuleBtn) saveRuleBtn.addEventListener('click', saveRuleModal);
+  var closeRuleBtn = $('btnCloseModal');
+  if (closeRuleBtn) closeRuleBtn.addEventListener('click', closeRuleModal);
+  var cancelRuleBtn = $('btnCancelModal');
+  if (cancelRuleBtn) cancelRuleBtn.addEventListener('click', closeRuleModal);
   // 後端狀態（唔使登入）：如果後端未設定，喺登入頁提示。
   backendStatus().then(function (s) {
     if (s && s.status === 'not-configured') {
-      setStatus('google-status', '狀態：後端未設定（搵唔到指定 Drive 資料夾）。請先完成 CHECKLIST #1。');
+      setStatus('google-status', '狀態：後端未設定（搵唔到指定 Drive 資料夾）。請先完成部署。');
     }
   });
 }
