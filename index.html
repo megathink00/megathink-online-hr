@@ -28,7 +28,6 @@
   <!-- 第一重：Google 登入 -->
   <section id="google-gate">
     <h2>第一重：Google 登入</h2>
-    <p>一定要用 megathink00 分享咗俾佢嘅 Google 帳號先開到。未獲授權嘅帳號會被拒絕。</p>
     <div id="google-btn"></div>
     <p class="status" id="google-status">狀態：未登入 Google。</p>
     <p id="google-email-line" class="status" hidden>已用 Google 帳號登入：<strong id="google-email"></strong>　<button id="google-signout" type="button" class="linkbtn">轉帳號</button></p>
@@ -37,15 +36,12 @@
   <!-- 第二重：App 登入 -->
   <section id="app-gate">
     <h2>第二重：App 登入</h2>
-    <p>Google 登入之後，再輸入 App 用戶名＋密碼。Biki（HR）睇晒；Edward／Henry（董事）只睇總數／糧單／年度／IR56M。</p>
     <label>用戶名 <input id="username" type="text" autocomplete="username" disabled></label>
     <label>密碼 <input id="password" type="password" autocomplete="current-password" disabled></label>
     <button id="app-signin" type="button" disabled>登入</button>
     <p class="status" id="app-status">狀態：請先完成第一重 Google 登入。</p>
   </section>
 
-  <p class="note">呢頁入面冇任何老師名、金額、糧單。未登入乜都睇唔到。</p>
-  <p class="note">數據庫：指定 Drive 資料夾「AI 糧單& APP」（擁有人 megathink00@gmail.com）。登入憑證只存喺呢個分頁嘅記憶體，閂咗分頁就要重新登入，唔會寫入瀏覽器儲存。</p>
 </main>
 
 <!-- ============ App 主介面（登入後先顯示） ============ -->
