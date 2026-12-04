@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Megathink Online HR</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<!-- ============================================================
+     Megathink Online HR — 獨立版前端（靜態網站）
+     全部數據經 Apps Script 後端（APPS_SCRIPT_URL）攞，唔可以直接讀 Drive。
+     呢個檔案入面冇任何密鑰、密碼、雜湊、老師個人資料。
+     設定：部署嗰陣將 config.example.js 複製做 config.js 再填真實值。
+     ============================================================ -->
+
+<!-- ============ 登入頁（未登入只見到呢頁，冇任何老師名／金額／糧單） ============ -->
+<main id="view-login" class="login-card">
+  <img class="logo" src="logo.png" alt="MEGA THINK 標誌" width="220" height="167">
+  <h1>Megathink Online HR</h1>
+  <p class="sub">Think.Math Group Limited　·　電話 31089955</p>
+
+  <div id="not-configured" class="alert warn" hidden>
+    <strong>未設定 — 後端未部署。</strong>
+    <p>要先完成部署先可以登入：(1) 用 megathink00 帳號開 Google Cloud 項目＋OAuth（見 CHECKLIST #3）；(2) 用 megathink00 帳號開 script.google.com 貼上 server/Code.gs 部署做 Web App；(3) 將 config.example.js 複製做 config.js，填入 APPS_SCRIPT_URL 同 OAUTH_CLIENT_ID。未完成之前，呢個掣唔會登入到任何嘢。</p>
+  </div>
+
+  <!-- 第一重：Google 登入 -->
+  <section id="google-gate">
+    <h2>第一重：Google 登入</h2>
+    <p>一定要用 megathink00 分享咗俾佢嘅 Google 帳號先開到。未獲授權嘅帳號會被拒絕。</p>
+    <div id="google-btn"></div>
+    <p class="status" id="google-status">狀態：未登入 Google。</p>
+    <p id="google-email-line" class="status" hidden>已用 Google 帳號登入：<strong id="google-email"></strong>　<button id="google-signout" type="button" class="linkbtn">轉帳號</button></p>
+  </section>
+
+  <!-- 第二重：App 登入 -->
+  <section id="app-gate">
+    <h2>第二重：App 登入</h2>
+    <p>Google 登入之後，再輸入 App 用戶名＋密碼。Biki（HR）睇晒；Edward／Henry（董事）只睇總數／糧單／年度／IR56M。</p>
+    <label>用戶名 <input id="username" type="text" autocomplete="username" disabled></label>
+    <label>密碼 <input id="password" type="password" autocomplete="current-password" disabled></label>
+    <button id="app-signin" type="button" disabled>登入</button>
+    <p class="status" id="app-status">狀態：請先完成第一重 Google 登入。</p>
+  </section>
+
+  <p class="note">呢頁入面冇任何老師名、金額、糧單。未登入乜都睇唔到。</p>
+  <p class="note">數據庫：指定 Drive 資料夾「AI 糧單& APP」（擁有人 megathink00@gmail.com）。登入憑證只存喺呢個分頁嘅記憶體，閂咗分頁就要重新登入，唔會寫入瀏覽器儲存。</p>
+</main>
+
+<!-- ============ App 主介面（登入後先顯示） ============ -->
+<div id="app-shell" hidden>
+  <header class="app-header">
+    <img class="logo small" src="logo.png" alt="MEGA THINK" width="96" height="73">
+    <div class="app-title">
+      <strong>Megathink Online HR</strong>
+      <span class="sub">Think.Math Group Limited</span>
+    </div>
+    <div class="user-box">
+      <span id="user-line"></span>
+      <span id="role-badge" class="badge"></span>
+      <button id="logout-btn" type="button" class="linkbtn">登出</button>
+    </div>
+  </header>
+
+  <nav id="main-nav" class="nav" aria-label="主選單"></nav>
+
+  <main id="view" class="view"></main>
+
+  <footer class="app-footer">
+    <span>數據來源：Apps Script 後端 ＋ megathink00 Drive「AI 糧單& APP」／standalone-db／。正式計數以後端為準。</span>
+  </footer>
+</div>
+
+<!-- 列印區：糧單／合約列印嗰陣先填內容，平時隱藏 -->
+<div id="print-area" hidden></div>
+
+<!-- SheetJS（試算表解析用，CDN）。如果載入唔到，上傳頁會改用 CSV 上傳。 -->
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<!-- Google Identity Services（第一重 Google 登入用；未設定 OAUTH_CLIENT_ID 就唔載入） -->
+<script src="config.js" onerror="window.__configMissing=true"></script>
+<script src="payroll.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
