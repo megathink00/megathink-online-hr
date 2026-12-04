@@ -206,7 +206,6 @@ function initGis() {
       type: 'standard', theme: 'outline', size: 'large',
       text: 'signin_with', shape: 'rectangular', logo_alignment: 'left'
     });
-    setStatus('google-status', '狀態：請撳「Sign in with Google」，揀 megathink00 分享咗俾佢嘅 Google 帳號。');
   } catch (e) {
     setStatus('google-status', '狀態：Google 登入初始化失敗：' + e.message);
   }
