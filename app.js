@@ -1532,6 +1532,16 @@ function renderPayslipsBody(data) {
   refreshIcons();
 }
 
+// 2026-12-06 修：後端回嘅 payPeriod 係物件 {start, end, payDay}，唔可以直接 esc，
+// 否則會顯示 [object Object]。糧單「薪金月份」顯示「2026 年 11 月」。
+function payPeriodLabel(p) {
+  if (p.month) return monthLabel(p.month);
+  if (p.payPeriod && typeof p.payPeriod === 'object' && p.payPeriod.start) {
+    return p.payPeriod.start + ' 至 ' + (p.payPeriod.end || '');
+  }
+  if (typeof p.payPeriod === 'string' && p.payPeriod) return p.payPeriod;
+  return '—';
+}
 function payslipPaperHtml(p) {
   var payDate = payDateForMonth(p.month);
   var html = '<div class="payslip-paper">' +
@@ -1543,7 +1553,7 @@ function payslipPaperHtml(p) {
     '<tr><td class="py-1 pr-2 font-medium text-slate-600 w-28">員工姓名</td><td class="py-1">' + esc(p.teacher) + '</td>' +
     '<td class="py-1 pr-2 font-medium text-slate-600 w-28">職位</td><td class="py-1">' + esc(p.position || '') + '</td></tr>' +
     '<tr><td class="py-1 pr-2 font-medium text-slate-600">入職日期</td><td class="py-1">' + esc(p.joinDate || '—') + '</td>' +
-    '<td class="py-1 pr-2 font-medium text-slate-600">薪金月份</td><td class="py-1">' + esc(p.payPeriod || p.month) + '</td></tr>' +
+    '<td class="py-1 pr-2 font-medium text-slate-600">薪金月份</td><td class="py-1">' + esc(payPeriodLabel(p)) + '</td></tr>' +
     '<tr><td class="py-1 pr-2 font-medium text-slate-600">出糧日期</td><td class="py-1">' + esc(payDate) + '</td>' +
     '<td class="py-1 pr-2 font-medium text-slate-600">狀態</td><td class="py-1">' + (p.locked ? '已鎖定' : '草稿') + '</td></tr>' +
     '</tbody></table>' +
@@ -1882,7 +1892,7 @@ function cgSummaryCard(title, rec, splitLabel) {
 //      只有日期＋時間＋課程＋學生四樣完全相同嘅行先算重複（公式複製假行）。
 //      上傳列喺總覽頁（renderDashboardUploadBar），月份用頂欄 #payPeriodInput。
 // ---------------------------------------------------------------------------
-var uploadState = { source: 'tp', month: '', parsed: null, cgFees: [], cgProject: 'CG' };
+var uploadState = { source: 'tp', month: '', parsed: null, cgFees: [], cgProject: 'CG', fileName: null };
 
 function uploadStatusEl() { return $('dashUploadStatus') || $('upload-file-status'); }
 function uploadPreviewBox() { return $('dashUploadPreview') || $('upload-preview'); }
@@ -1902,6 +1912,8 @@ function parseUploadFile(file) {
     return;
   }
   uploadState.month = month;
+  // 2026-12-06 加：記低上傳檔案名，提交嗰陣傳埋去後端，等改動記錄睇到每次用邊個檔案。
+  uploadState.fileName = file.name || null;
   var st = uploadStatusEl();
   if (st) st.textContent = '讀緊檔案…';
   var name = (file.name || '').toLowerCase();
@@ -2211,8 +2223,22 @@ function parseCgRows(aoa, month) {
     if (found >= 2 && col.date != null) { headerIdx = i; break; }
   }
   if (headerIdx === -1) {
-    if (st) st.textContent = '搵唔到 CG 報表頭（要有 Date／Course／Staff／Attendance）。';
-    return;
+    // 2026-12-06 加：有啲 Enrollment 報表冇表頭行（例如 7、8 月 DRAWING 檔，
+    // 資料由第 1 行開始），直接用標準欄位：Name（課程）=3、Date=5、Staff=8、
+    // Attendance=9、Paid Amount=11。先檢查頭幾行係咪真係呢個格式
+    // （Date 欄有日期、Name 欄有課程編號），唔係就照舊報錯。
+    var looksLike = 0;
+    for (var k = 0; k < Math.min(aoa.length, 5); k++) {
+      var rk = aoa[k] || [];
+      if (parseAnyDate(rk[5]) && String(rk[3] || '').trim()) looksLike++;
+    }
+    if (looksLike >= 1) {
+      col = { courseCode: 3, date: 5, staff: 8, attendance: 9, paidAmount: 11 };
+      headerIdx = -1; // 冇表頭，由第 0 行開始讀（下面迴圈由 headerIdx+1 開始）。
+    } else {
+      if (st) st.textContent = '搵唔到 CG 報表頭（要有 Date／Course／Staff／Attendance）。';
+      return;
+    }
   }
   // 先收齊行，再認項目、再過濾：Staff 決定邊個項目嘅行先計
   // （例如 DRAWING 檔入面 Biki 嘅開放日行唔計入 Jenny Yeung）。
@@ -2360,6 +2386,8 @@ function renderUploadPreview() {
   var box = uploadPreviewBox();
   if (!box || !p) return;
   var html = '';
+  // 2026-12-06 加：預覽頂顯示今次上傳嘅檔案名，提交前核對。
+  if (uploadState.fileName) html += '<p class="text-xs text-slate-600 mt-2">上傳檔案：<span class="font-medium text-slate-900">' + esc(uploadState.fileName) + '</span></p>';
   if (p.kind === 'tp') {
     var c = p.counts;
     html += '<h3 class="text-sm font-bold text-slate-900 mt-2">預覽 — TP（網上課程）</h3>' +
@@ -2482,7 +2510,7 @@ function submitUpload() {
     });
   }
   if (st) st.textContent = '提交緊…';
-  var body = { month: month, source: uploadState.source };
+  var body = { month: month, source: uploadState.source, fileName: uploadState.fileName || null };
   if (p.kind === 'tp') {
     body.rows = p.rows;
   } else if (p.kind === 'enrollment') {
@@ -2512,6 +2540,7 @@ function submitUpload() {
   }
   api('upload', body).then(function (res) {
     var html = '<div class="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-sm text-emerald-900"><strong>上傳成功。</strong>';
+    if (uploadState.fileName) html += '<p class="mt-1">檔案：' + esc(uploadState.fileName) + '</p>';
     if (res.source === 'tp') {
       html += '<p class="mt-1">有薪 ' + fmt(res.paidLessons) + ' 堂，全月 ' + money(res.grandTotal) + '，共 ' +
         fmt(res.tutorsCount) + ' 位老師有堂，$0 糧單 ' + fmt(res.zeroPayslipCount) + ' 位。</p>';
