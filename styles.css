@@ -62,10 +62,22 @@ body {
 
 /* ---------- 糧單紙 ---------- */
 .payslip-paper {
+  position: relative;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   box-shadow: 0 4px 20px rgba(15,23,42,0.06);
+  padding: 2cm;
 }
+/* 糧單水印：公司 logo 放紙中間，透明度 50%，喺內文後面。 */
+.payslip-watermark {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  width: 300px; max-width: 60%;
+  z-index: 0; pointer-events: none;
+}
+.payslip-watermark img { display: block; width: 100%; height: auto; opacity: 0.5; }
+.payslip-content { position: relative; z-index: 1; }
 .contract-doc {
   background: #fff; border: 1px solid #e2e8f0; border-radius: 16px;
   padding: 24px 28px; margin: 12px 0; max-width: 760px;
@@ -74,6 +86,8 @@ body {
 .print-only { display: none; }
 
 /* ---------- 列印：只印列印區 ---------- */
+/* 糧單 A4 列印：頁邊 0，邊界由糧單紙本身嘅 2cm padding 提供，印出嚟上下左右都係 2cm。 */
+@page { size: A4; margin: 0; }
 #print-area { background: #fff; }
 @media print {
   body * { visibility: hidden; }
@@ -85,7 +99,8 @@ body {
   .page-break { page-break-after: always; }
   .no-print { display: none !important; }
   body.printing .print-only { display: block !important; }
-  #print-area .payslip-paper, #print-area .contract-doc { border: 0; box-shadow: none; max-width: none; margin: 0; padding: 0; }
+  #print-area .payslip-paper { border: 0; box-shadow: none; max-width: none; margin: 0; }
+  #print-area .contract-doc { border: 0; box-shadow: none; max-width: none; margin: 0; padding: 0; }
 }
 
 /* ---------- 細熒幕 ---------- */

@@ -1543,8 +1543,11 @@ function payPeriodLabel(p) {
   return '—';
 }
 function payslipPaperHtml(p) {
-  var payDate = payDateForMonth(p.month);
+  // 2026-12-06 糧單稿件（用戶定）：邊界上下左右 2cm；公司 logo 做水印放中間，
+  // 透明度 50%；上方只顯示員工姓名、職位、入職日期、薪金月份；下方唔再加註腳。
   var html = '<div class="payslip-paper">' +
+    '<div class="payslip-watermark"><img src="logo.png" alt="MEGA THINK"></div>' +
+    '<div class="payslip-content">' +
     '<div class="text-center border-b-2 border-slate-900 pb-3 mb-4">' +
     '<div class="text-lg font-bold">' + esc(p.company || 'Think.Math Group Limited') + '</div>' +
     '<div class="text-xs text-slate-600">電話：' + esc(p.phone || '31089955') + '</div>' +
@@ -1554,8 +1557,6 @@ function payslipPaperHtml(p) {
     '<td class="py-1 pr-2 font-medium text-slate-600 w-28">職位</td><td class="py-1">' + esc(p.position || '') + '</td></tr>' +
     '<tr><td class="py-1 pr-2 font-medium text-slate-600">入職日期</td><td class="py-1">' + esc(p.joinDate || '—') + '</td>' +
     '<td class="py-1 pr-2 font-medium text-slate-600">薪金月份</td><td class="py-1">' + esc(payPeriodLabel(p)) + '</td></tr>' +
-    '<tr><td class="py-1 pr-2 font-medium text-slate-600">出糧日期</td><td class="py-1">' + esc(payDate) + '</td>' +
-    '<td class="py-1 pr-2 font-medium text-slate-600">狀態</td><td class="py-1">' + (p.locked ? '已鎖定' : '草稿') + '</td></tr>' +
     '</tbody></table>' +
     '<table class="w-full text-sm border-collapse"><thead><tr class="border-b-2 border-slate-900">' +
     '<th class="text-left py-2">課程</th><th class="text-right py-2">節數</th><th class="text-right py-2">該科總額</th></tr></thead><tbody>';
@@ -1569,8 +1570,7 @@ function payslipPaperHtml(p) {
   }
   html += '</tbody><tfoot><tr><td class="py-3 font-bold" colspan="2">總報酬</td>' +
     '<td class="py-3 text-right font-bold text-lg">' + money(p.totalInt) + '</td></tr></tfoot></table>' +
-    '<p class="text-xs text-slate-500 mt-4">本糧單只列課程名、節數、該科總額同總報酬。</p>' +
-    '</div>';
+    '</div></div>';
   return html;
 }
 
