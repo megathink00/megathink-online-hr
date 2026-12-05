@@ -1545,6 +1545,8 @@ function payPeriodLabel(p) {
 function payslipPaperHtml(p) {
   // 2026-12-06 糧單稿件（用戶定）：邊界上下左右 2cm；公司 logo 做水印放中間，
   // 透明度 50%；上方只顯示員工姓名、職位、入職日期、薪金月份；下方唔再加註腳。
+  // 2026-12-06 上方（用戶定）：公司名 Think.Math Group Limited 用 30pt；
+  // 標題改為英文 Salary Receipt；唔再顯示電話號碼。
   // 2026-12-06 水印 logo（用戶定）：online 老師用 Mega Think Online logo
   // （logo-online.svg）；CG／DRAWING 用 Mega Think Edu Ctr logo
   // （logo-eductr.svg，用戶 2026-12-06 01:56 改咗，唔再用舊 logo.png）。
@@ -1554,9 +1556,8 @@ function payslipPaperHtml(p) {
     '<div class="payslip-watermark"><img src="' + watermarkSrc + '" alt="MEGA THINK"></div>' +
     '<div class="payslip-content">' +
     '<div class="text-center border-b-2 border-slate-900 pb-3 mb-4">' +
-    '<div class="text-lg font-bold">' + esc(p.company || 'Think.Math Group Limited') + '</div>' +
-    '<div class="text-xs text-slate-600">電話：' + esc(p.phone || '31089955') + '</div>' +
-    '<div class="text-base font-bold mt-2">支付員工薪金單據</div></div>' +
+    '<div class="font-bold" style="font-size:30pt">' + esc(p.company || 'Think.Math Group Limited') + '</div>' +
+    '<div class="text-base font-bold mt-2">Salary Receipt</div></div>' +
     '<table class="w-full text-sm mb-4"><tbody>' +
     '<tr><td class="py-1 pr-2 font-medium text-slate-600 w-28">員工姓名</td><td class="py-1">' + esc(p.teacher) + '</td>' +
     '<td class="py-1 pr-2 font-medium text-slate-600 w-28">職位</td><td class="py-1">' + esc(p.position || '') + '</td></tr>' +
