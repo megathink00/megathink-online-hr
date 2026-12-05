@@ -1545,8 +1545,11 @@ function payPeriodLabel(p) {
 function payslipPaperHtml(p) {
   // 2026-12-06 糧單稿件（用戶定）：邊界上下左右 2cm；公司 logo 做水印放中間，
   // 透明度 50%；上方只顯示員工姓名、職位、入職日期、薪金月份；下方唔再加註腳。
+  // 2026-12-06 水印 logo（用戶定）：online 老師用 Mega Think Online logo
+  // （logo-online.svg）；CG／DRAWING 用舊 logo（logo.png）。Sophia Lui 用 online logo。
+  var watermarkSrc = (p.teacher === 'Jenny Yeung' || p.teacher === 'CG') ? 'logo.png' : 'logo-online.svg';
   var html = '<div class="payslip-paper">' +
-    '<div class="payslip-watermark"><img src="logo.png" alt="MEGA THINK"></div>' +
+    '<div class="payslip-watermark"><img src="' + watermarkSrc + '" alt="MEGA THINK"></div>' +
     '<div class="payslip-content">' +
     '<div class="text-center border-b-2 border-slate-900 pb-3 mb-4">' +
     '<div class="text-lg font-bold">' + esc(p.company || 'Think.Math Group Limited') + '</div>' +

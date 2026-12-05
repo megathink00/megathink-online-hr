@@ -69,14 +69,15 @@ body {
   padding: 2cm;
 }
 /* 糧單水印：公司 logo 放紙中間，透明度 50%，喺內文後面。 */
+/* 2026-12-06：online logo 係直身 SVG（1313×913），舊 logo 係橫身 PNG； */
+/* 用 max-width／max-height 等佢哋各自按比例縮到啱大細，唔拉變形。 */
 .payslip-watermark {
   position: absolute;
   top: 50%; left: 50%;
   transform: translate(-50%, -50%);
-  width: 300px; max-width: 60%;
   z-index: 0; pointer-events: none;
 }
-.payslip-watermark img { display: block; width: 100%; height: auto; opacity: 0.5; }
+.payslip-watermark img { display: block; width: auto; height: auto; max-width: 320px; max-height: 380px; opacity: 0.5; }
 .payslip-content { position: relative; z-index: 1; }
 .contract-doc {
   background: #fff; border: 1px solid #e2e8f0; border-radius: 16px;
