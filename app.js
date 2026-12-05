@@ -2295,32 +2295,39 @@ function parseCgRows(aoa, month) {
       return;
     }
     counts.present++;
-    if (!groups[rd.course]) { groups[rd.course] = { course: rd.course, present: 0, paidTotal: 0, paidCount: 0 }; order.push(rd.course); }
-    groups[rd.course].present += 1;
-    if (rd.paid != null) { groups[rd.course].paidTotal += rd.paid; groups[rd.course].paidCount += 1; }
+    // 2026-12-06 改（用戶定）：同一課程唔同學生嘅 Paid Amount 唔同，
+    // 唔再用平均數，改為按「課程 + 實際學費」分拆成多行，每行一個準確學費。
+    // 例如 C-TA-F-1O4-Single 分做 320（3 堂）同 350（1 堂）兩行。
+    var key = rd.course + '|' + (rd.paid != null ? String(rd.paid) : 'NOPAID');
+    if (!groups[key]) { groups[key] = { course: rd.course, fee: rd.paid, present: 0, paidTotal: 0, paidCount: 0 }; order.push(key); }
+    groups[key].present += 1;
+    if (rd.paid != null) { groups[key].paidTotal += rd.paid; groups[key].paidCount += 1; }
   });
   var excludedNote = '';
   if (excluded) {
     excludedNote = '已排除 ' + excluded + ' 行（Staff 唔係' + (detected === 'CG' ? ' CG Tutor' : ' Jenny Yeung') + '：' + Object.keys(excludedStaff).map(function (k) { return k + ' ' + excludedStaff[k] + ' 行'; }).join('、') + '）。';
   }
-  // 學費：優先用 Paid Amount（每堂平均，唔四捨五入，計數先準）；Paid Amount
-  // 缺失先用學費表配對課程名，配對唔到就留空等 HR 填。
+  // 學費：每行一個準確 Paid Amount（同一學費先會同一行，唔再平均）；
+  // 冇 Paid Amount 嘅行先用學費表配對課程名，配對唔到就留空等 HR 填。
   var feeByCourse = {};
   uploadState.cgFees.forEach(function (f) { feeByCourse[String(f.courseName).toLowerCase()] = f.fee; });
-  var courses = order.map(function (c) {
-    var g = groups[c];
+  var courses = order.map(function (k) {
+    var g = groups[k];
     var fee = null, feeSource = null;
-    if (g.paidCount === g.present && g.present > 0 && g.paidTotal > 0) {
-      fee = g.paidTotal / g.present;
+    if (g.fee != null) {
+      fee = g.fee;
       feeSource = 'paid';
-    } else if (feeByCourse[c.toLowerCase()] != null) {
-      fee = feeByCourse[c.toLowerCase()];
+    } else if (feeByCourse[g.course.toLowerCase()] != null) {
+      fee = feeByCourse[g.course.toLowerCase()];
       feeSource = 'table';
     }
-    return { course: c, fee: fee, feeSource: feeSource, paidTotal: g.paidTotal, present: g.present, deduct: 0 };
+    return { course: g.course, fee: fee, feeSource: feeSource, paidTotal: g.paidTotal, present: g.present, deduct: 0 };
   });
   uploadState.parsed = { kind: 'cg', courses: courses, counts: counts, reportMonth: month };
-  if (st) st.textContent = '解析完成：' + counts.total + ' 行，Present ' + counts.present + ' 人次，分 ' + courses.length + ' 個課程。' + (autoNote ? autoNote : '') + excludedNote + '學費已由 Paid Amount 自動填入（每堂平均），請核對學費同扣堂，撳提交。';
+  var distinctCourses = {};
+  courses.forEach(function (cs) { distinctCourses[cs.course] = true; });
+  var nCourses = Object.keys(distinctCourses).length;
+  if (st) st.textContent = '解析完成：' + counts.total + ' 行，Present ' + counts.present + ' 人次，分 ' + nCourses + ' 個課程、' + courses.length + ' 個收費組合。' + (autoNote ? autoNote : '') + excludedNote + '學費已由 Paid Amount 自動填入（每行一個準確學費，同一課程唔同收費會分開列），請核對學費同扣堂，撳提交。';
   renderUploadPreview();
 }
 
@@ -2445,9 +2452,9 @@ function renderUploadPreview() {
   // 時薪課程要問年級：解析完即刻檢查，彈提示（每次上傳都要問）。
   if (p.kind === 'tp' || p.kind === 'enrollment') checkHourlyNeeds();
   // CG：改學費／扣堂即時重計預覽。
-  // 注意：每堂學費格顯示嘅係四捨五入後嘅平均（例如 319.91），但 cs.fee 存嘅係
-  // Paid Amount 計出嚟嘅準確平均（例如 319.9107…），唔可以直接用格入面嘅數計，
-  // 否則每課差幾毫。改格先至更新 cs.fee；recalc 只讀 cs.fee／cs.deduct。
+  // 注意：每堂學費格顯示嘅係該行嘅準確學費（2026-12-06 改：同一課程唔同收費
+  // 會分開列，唔再用平均數；例如 320 同 350 係兩行）。改格先至更新 cs.fee；
+  // recalc 只讀 cs.fee／cs.deduct。
   if (p.kind === 'cg') {
     var recalc = function () {
       var totalFees = 0, totalTeacher = 0, totalKept = 0, totalDeduct = 0;
