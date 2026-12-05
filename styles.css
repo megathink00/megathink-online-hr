@@ -61,24 +61,30 @@ body {
 }
 
 /* ---------- 糧單紙 ---------- */
+/* 2026-12-06：糧單紙要成版 A4 高（min-height: 29.7cm），等水印 top: 50% */
+/* 係正 A4 紙中間（用戶紅框位置），唔係淨係內容中間。內容多過一版 */
+/* 嗰陣紙會再長，唔會夾住內容。box-sizing 係 border-box，29.7cm */
+/* 已經包埋上下 2cm padding，啱啱好一版 A4。 */
 .payslip-paper {
   position: relative;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   box-shadow: 0 4px 20px rgba(15,23,42,0.06);
   padding: 2cm;
+  min-height: 29.7cm;
 }
 /* 糧單水印：公司 logo 放紙中間，喺內文後面。 */
-/* 2026-12-06：用戶定水印 8cm x 8cm 置中、透明度 40%。 */
+/* 2026-12-06：用戶紅框位置——紙正中間（而家紙係成版 A4 高，top: 50% */
+/* 就係紙中間），大細 12cm x 12cm、透明度 40%。 */
 /* logo 係橫身（1313×913），用 object-fit: contain 等佢按比例縮入 */
-/* 8cm 盒入面、唔拉變形，logo 本身喺盒入面置中。 */
+/* 12cm 盒入面、唔拉變形，logo 本身喺盒入面置中。 */
 .payslip-watermark {
   position: absolute;
   top: 50%; left: 50%;
   transform: translate(-50%, -50%);
   z-index: 0; pointer-events: none;
 }
-.payslip-watermark img { display: block; width: 8cm; height: 8cm; object-fit: contain; opacity: 0.4; }
+.payslip-watermark img { display: block; width: 12cm; height: 12cm; object-fit: contain; opacity: 0.4; }
 .payslip-content { position: relative; z-index: 1; }
 .contract-doc {
   background: #fff; border: 1px solid #e2e8f0; border-radius: 16px;
