@@ -2115,8 +2115,11 @@ function parseEnrollmentSheet(aoa, month) {
       var h = String(cell || '').trim().toLowerCase();
       if (!h) return;
       // 注意次序：先配 course（「Course Name」都含 name，唔可以先配 name）。
+      // 2026-12-05 修：實際 EnrollmentDetail_Report 冇「Course」欄，課程編號喺「Name」欄
+      // （例如 C-TA-F-1O4-8L）；「Customer Name」已先配咗 student，所以「Name」可做 courseCode。
       if (/course/.test(h) && col.courseCode == null) { col.courseCode = j; found++; }
       else if (/customer|student/.test(h) && col.student == null) { col.student = j; found++; }
+      else if (h === 'name' && col.courseCode == null) { col.courseCode = j; found++; }
       else if (h === 'name' && col.student == null) { col.student = j; found++; }
       else if (/^date/.test(h) && col.date == null) { col.date = j; found++; }
       else if (/start/.test(h) && col.startTime == null) { col.startTime = j; found++; }
@@ -2190,6 +2193,9 @@ function parseCgRows(aoa, month) {
       var h = String(cell || '').trim().toLowerCase();
       if (!h) return;
       if (/course/.test(h) && col.courseCode == null) { col.courseCode = j; found++; }
+      // 2026-12-05 修：實際 EnrollmentDetail_Report 冇「Course」欄，課程編號喺「Name」欄
+      // （例如 C-TA-F-1O4-8L）；CG 解析冇 student 欄，「Name」可直接做 courseCode。
+      else if (h === 'name' && col.courseCode == null) { col.courseCode = j; found++; }
       else if (/^date/.test(h) && col.date == null) { col.date = j; found++; }
       else if (/staff|tutor|teacher/.test(h) && col.staff == null) { col.staff = j; found++; }
       else if (/attend/.test(h) && col.attendance == null) { col.attendance = j; found++; }
