@@ -2143,6 +2143,10 @@ function parseEnrollmentSheet(aoa, month) {
     var courseCode = String(row[col.courseCode] || '').trim();
     var student = String(row[col.student] || '').trim();
     var staff = String(row[col.staff] || '').trim();
+    // 2026-12-06 修：Staff 有時寫「金額, 名」（例如「125, Sophia Lui」），
+    // 後端固定價只認「金額 名」（空格分隔）。喺度轉做空格，等後端認到固定價。
+    var _fm = staff.match(/^(\d+(?:\.\d+)?)\s*,\s*(.+)$/);
+    if (_fm) staff = _fm[1] + ' ' + _fm[2].trim();
     var attendance = String(row[col.attendance] || '').trim();
     if (!date && !courseCode && !student) { counts.blank++; continue; }
     if (!date || !courseCode || !student) continue; // 空白行／小計行排除
@@ -2170,7 +2174,8 @@ function parseEnrollmentSheet(aoa, month) {
 }
 
 // ---- CG／DRAWING 解析 ----
-// 將 Enrollment 報表按課程分組，計 Present 人次；學費由學費表攞（可改）。
+// 將 Enrollment 報表按課程分組，計 Present 人次；學費優先用 Paid Amount
+// （每堂平均），Paid Amount 缺失先用學費表（可改）。
 function parseCgSheet(aoa, month) {
   var st = uploadStatusEl();
   // 先攞學費表（getCg），再解析報表。
@@ -2199,6 +2204,9 @@ function parseCgRows(aoa, month) {
       else if (/^date/.test(h) && col.date == null) { col.date = j; found++; }
       else if (/staff|tutor|teacher/.test(h) && col.staff == null) { col.staff = j; found++; }
       else if (/attend/.test(h) && col.attendance == null) { col.attendance = j; found++; }
+      // 2026-12-06 修：學費用 Paid Amount 計（用戶定）。同一課程唔同學生嘅
+      // Paid Amount 可能唔同（例如 295.38／320／350），所以要逐行加總，唔可以用單一學費。
+      else if (/paid|amount|fee/.test(h) && col.paidAmount == null) { col.paidAmount = j; found++; }
     });
     if (found >= 2 && col.date != null) { headerIdx = i; break; }
   }
@@ -2206,11 +2214,9 @@ function parseCgRows(aoa, month) {
     if (st) st.textContent = '搵唔到 CG 報表頭（要有 Date／Course／Staff／Attendance）。';
     return;
   }
-  var groups = {};
-  var order = [];
-  var counts = { total: 0, present: 0 };
-  // 2026-12-05 加：用 Staff 欄自動認 CG／DRAWING（用戶定）：「CG Tutor」= CG（60%），
-  // 「Jenny Yeung」= DRAWING（65%）。認到就自動轉項目，唔使用戶人手揀。
+  // 先收齊行，再認項目、再過濾：Staff 決定邊個項目嘅行先計
+  // （例如 DRAWING 檔入面 Biki 嘅開放日行唔計入 Jenny Yeung）。
+  var rowsData = [];
   var staffSeen = {};
   for (var r = headerIdx + 1; r < aoa.length; r++) {
     var row = aoa[r] || [];
@@ -2218,14 +2224,16 @@ function parseCgRows(aoa, month) {
     var course = String(row[col.courseCode] || '').trim();
     var attendance = String(row[col.attendance] || '').trim();
     var staff = col.staff != null ? String(row[col.staff] || '').trim() : '';
+    var paid = null;
+    if (col.paidAmount != null && row[col.paidAmount] !== '' && row[col.paidAmount] != null) {
+      paid = Number(String(row[col.paidAmount]).replace(/[^0-9.]/g, '')) || null;
+    }
     if (staff) staffSeen[staff.toLowerCase()] = (staffSeen[staff.toLowerCase()] || 0) + 1;
     if (!date || !course) continue;
-    counts.total++;
-    if (attendance !== 'Present') continue;
-    counts.present++;
-    if (!groups[course]) { groups[course] = { course: course, present: 0 }; order.push(course); }
-    groups[course].present += 1;
+    rowsData.push({ course: course, paid: paid, staff: staff, attendance: attendance });
   }
+  // 2026-12-05 加：用 Staff 欄自動認 CG／DRAWING（用戶定）：「CG Tutor」= CG（60%），
+  // 「Jenny Yeung」= DRAWING（65%）。認到就自動轉項目，唔使用戶人手揀。
   var detected = null, detectedBy = '';
   Object.keys(staffSeen).forEach(function (s) {
     if (s.indexOf('jenny') !== -1) { detected = 'DRAWING'; detectedBy = 'Jenny Yeung'; }
@@ -2244,14 +2252,49 @@ function parseCgRows(aoa, month) {
   } else if (detected) {
     autoNote = '已自動認出係 ' + detected + '（Staff：' + detectedBy + '）。';
   }
-  // 學費：由學費表配對課程名，配對唔到就留空等 HR 填。
+  // 只計返嗰個項目嘅老師嘅行（Staff 唔夾嘅 Present 行排除，例如 Biki 開放日行）。
+  var staffFilter = null;
+  if (detected === 'CG') staffFilter = function (s) { var l = String(s || '').toLowerCase(); return l.indexOf('cg tutor') !== -1 || l === 'cg'; };
+  if (detected === 'DRAWING') staffFilter = function (s) { return String(s || '').toLowerCase().indexOf('jenny') !== -1; };
+  var groups = {};
+  var order = [];
+  var counts = { total: rowsData.length, present: 0 };
+  var excluded = 0, excludedStaff = {};
+  rowsData.forEach(function (rd) {
+    if (rd.attendance !== 'Present') return;
+    if (staffFilter && !staffFilter(rd.staff)) {
+      excluded++;
+      var es = String(rd.staff || '').trim() || '（無 Staff）';
+      excludedStaff[es] = (excludedStaff[es] || 0) + 1;
+      return;
+    }
+    counts.present++;
+    if (!groups[rd.course]) { groups[rd.course] = { course: rd.course, present: 0, paidTotal: 0, paidCount: 0 }; order.push(rd.course); }
+    groups[rd.course].present += 1;
+    if (rd.paid != null) { groups[rd.course].paidTotal += rd.paid; groups[rd.course].paidCount += 1; }
+  });
+  var excludedNote = '';
+  if (excluded) {
+    excludedNote = '已排除 ' + excluded + ' 行（Staff 唔係' + (detected === 'CG' ? ' CG Tutor' : ' Jenny Yeung') + '：' + Object.keys(excludedStaff).map(function (k) { return k + ' ' + excludedStaff[k] + ' 行'; }).join('、') + '）。';
+  }
+  // 學費：優先用 Paid Amount（每堂平均，唔四捨五入，計數先準）；Paid Amount
+  // 缺失先用學費表配對課程名，配對唔到就留空等 HR 填。
   var feeByCourse = {};
   uploadState.cgFees.forEach(function (f) { feeByCourse[String(f.courseName).toLowerCase()] = f.fee; });
   var courses = order.map(function (c) {
-    return { course: c, fee: feeByCourse[c.toLowerCase()] != null ? feeByCourse[c.toLowerCase()] : null, present: groups[c].present, deduct: 0 };
+    var g = groups[c];
+    var fee = null, feeSource = null;
+    if (g.paidCount === g.present && g.present > 0 && g.paidTotal > 0) {
+      fee = g.paidTotal / g.present;
+      feeSource = 'paid';
+    } else if (feeByCourse[c.toLowerCase()] != null) {
+      fee = feeByCourse[c.toLowerCase()];
+      feeSource = 'table';
+    }
+    return { course: c, fee: fee, feeSource: feeSource, paidTotal: g.paidTotal, present: g.present, deduct: 0 };
   });
   uploadState.parsed = { kind: 'cg', courses: courses, counts: counts, reportMonth: month };
-  if (st) st.textContent = '解析完成：' + counts.total + ' 行，Present ' + counts.present + ' 人次，分 ' + courses.length + ' 個課程。' + (autoNote ? autoNote : '') + '請核對學費同扣堂，撳提交。';
+  if (st) st.textContent = '解析完成：' + counts.total + ' 行，Present ' + counts.present + ' 人次，分 ' + courses.length + ' 個課程。' + (autoNote ? autoNote : '') + excludedNote + '學費已由 Paid Amount 自動填入（每堂平均），請核對學費同扣堂，撳提交。';
   renderUploadPreview();
 }
 
@@ -2349,7 +2392,7 @@ function renderUploadPreview() {
     var split = cgSplitForProject();
     var teacherName = uploadState.cgProject === 'CG' ? 'CG' : 'Jenny Yeung';
     html += '<h3 class="text-sm font-bold text-slate-900 mt-2">預覽 — ' + esc(uploadState.cgProject) + '（' + esc(teacherName) + '，' + Math.round(split * 100) + '%）</h3>' +
-      '<p class="text-xs text-slate-500 mt-1">逐行計，唔跟報表尾行總數。學費可以改；扣堂請喺每行填要扣幾多堂（0 即唔扣）。</p>';
+      '<p class="text-xs text-slate-500 mt-1">逐行計，唔跟報表尾行總數。每堂學費由 Paid Amount 自動填入（同一課程唔同學生嘅 Paid Amount 可能唔同，呢度顯示每堂平均；扣堂按平均計）。學費可以改；扣堂請喺每行填要扣幾多堂（0 即唔扣）。</p>';
     html += '<div class="overflow-x-auto mt-2"><table class="w-full text-left border-collapse text-xs"><thead><tr class="bg-slate-50 text-slate-600 border-b border-slate-200">' +
       '<th class="py-2 px-2">課程</th><th class="py-2 px-2">每堂學費</th><th class="py-2 px-2 text-right">Present 人次</th><th class="py-2 px-2">扣堂</th><th class="py-2 px-2 text-right">學生學費（扣後）</th><th class="py-2 px-2 text-right">老師金額</th></tr></thead><tbody>';
     p.courses.forEach(function (cs, i) {
@@ -2357,7 +2400,7 @@ function renderUploadPreview() {
       var fees = (cs.fee || 0) * kept;
       var teacherAmt = cgTeacherAmountFromFees(fees);
       html += '<tr class="border-b border-slate-100"><td class="py-1.5 px-2">' + esc(cs.course) + '</td>' +
-        '<td class="py-1.5 px-2"><input type="number" min="0" step="1" class="cg-fee w-24 px-2 py-1 border border-slate-300 rounded-lg text-xs" data-cg-idx="' + i + '" value="' + (cs.fee == null ? '' : esc(cs.fee)) + '" placeholder="請填學費"></td>' +
+        '<td class="py-1.5 px-2"><input type="number" min="0" step="1" class="cg-fee w-24 px-2 py-1 border border-slate-300 rounded-lg text-xs" data-cg-idx="' + i + '" value="' + (cs.fee == null ? '' : esc(Math.round(cs.fee * 100) / 100)) + '" placeholder="請填學費"></td>' +
         '<td class="py-1.5 px-2 text-right">' + fmt(cs.present) + '</td>' +
         '<td class="py-1.5 px-2"><input type="number" min="0" max="' + fmt(cs.present) + '" step="1" class="cg-deduct w-20 px-2 py-1 border border-slate-300 rounded-lg text-xs" data-cg-idx="' + i + '" value="' + fmt(cs.deduct || 0) + '"></td>' +
         '<td class="py-1.5 px-2 text-right" data-cg-fees="' + i + '">' + money2(fees) + '</td>' +
@@ -2374,14 +2417,13 @@ function renderUploadPreview() {
   // 時薪課程要問年級：解析完即刻檢查，彈提示（每次上傳都要問）。
   if (p.kind === 'tp' || p.kind === 'enrollment') checkHourlyNeeds();
   // CG：改學費／扣堂即時重計預覽。
+  // 注意：每堂學費格顯示嘅係四捨五入後嘅平均（例如 319.91），但 cs.fee 存嘅係
+  // Paid Amount 計出嚟嘅準確平均（例如 319.9107…），唔可以直接用格入面嘅數計，
+  // 否則每課差幾毫。改格先至更新 cs.fee；recalc 只讀 cs.fee／cs.deduct。
   if (p.kind === 'cg') {
     var recalc = function () {
       var totalFees = 0, totalTeacher = 0, totalKept = 0, totalDeduct = 0;
       p.courses.forEach(function (cs, i) {
-        var feeEl = document.querySelector('[data-cg-idx="' + i + '"].cg-fee');
-        var dedEl = document.querySelector('[data-cg-idx="' + i + '"].cg-deduct');
-        if (feeEl) cs.fee = feeEl.value === '' ? null : Number(feeEl.value);
-        if (dedEl) cs.deduct = Math.max(0, Number(dedEl.value) || 0);
         var kept = Math.max(0, (cs.present || 0) - (cs.deduct || 0));
         var fees = (cs.fee || 0) * kept;
         var teacherAmt = cgTeacherAmountFromFees(fees);
@@ -2394,8 +2436,21 @@ function renderUploadPreview() {
       var tot = $('cg-preview-total');
       if (tot) tot.textContent = '預覽總計：' + totalKept + ' 人次（扣 ' + totalDeduct + ' 堂）、學生學費 ' + money2(totalFees) + '、老師 ' + money2(totalTeacher) + '。';
     };
-    box.querySelectorAll('.cg-fee, .cg-deduct').forEach(function (el) {
-      el.addEventListener('input', recalc);
+    box.querySelectorAll('.cg-fee').forEach(function (el) {
+      el.addEventListener('input', function () {
+        var i = Number(el.getAttribute('data-cg-idx'));
+        var cs = p.courses[i];
+        if (cs) cs.fee = el.value === '' ? null : Number(el.value);
+        recalc();
+      });
+    });
+    box.querySelectorAll('.cg-deduct').forEach(function (el) {
+      el.addEventListener('input', function () {
+        var i = Number(el.getAttribute('data-cg-idx'));
+        var cs = p.courses[i];
+        if (cs) cs.deduct = Math.max(0, Number(el.value) || 0);
+        recalc();
+      });
     });
     recalc();
   }
