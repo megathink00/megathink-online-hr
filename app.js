@@ -2209,17 +2209,40 @@ function parseCgRows(aoa, month) {
   var groups = {};
   var order = [];
   var counts = { total: 0, present: 0 };
+  // 2026-12-05 加：用 Staff 欄自動認 CG／DRAWING（用戶定）：「CG Tutor」= CG（60%），
+  // 「Jenny Yeung」= DRAWING（65%）。認到就自動轉項目，唔使用戶人手揀。
+  var staffSeen = {};
   for (var r = headerIdx + 1; r < aoa.length; r++) {
     var row = aoa[r] || [];
     var date = parseAnyDate(row[col.date]);
     var course = String(row[col.courseCode] || '').trim();
     var attendance = String(row[col.attendance] || '').trim();
+    var staff = col.staff != null ? String(row[col.staff] || '').trim() : '';
+    if (staff) staffSeen[staff.toLowerCase()] = (staffSeen[staff.toLowerCase()] || 0) + 1;
     if (!date || !course) continue;
     counts.total++;
     if (attendance !== 'Present') continue;
     counts.present++;
     if (!groups[course]) { groups[course] = { course: course, present: 0 }; order.push(course); }
     groups[course].present += 1;
+  }
+  var detected = null, detectedBy = '';
+  Object.keys(staffSeen).forEach(function (s) {
+    if (s.indexOf('jenny') !== -1) { detected = 'DRAWING'; detectedBy = 'Jenny Yeung'; }
+  });
+  if (!detected) {
+    Object.keys(staffSeen).forEach(function (s) {
+      if (s.indexOf('cg tutor') !== -1 || s === 'cg') { detected = 'CG'; detectedBy = 'CG Tutor'; }
+    });
+  }
+  var autoNote = '';
+  if (detected && detected !== uploadState.cgProject) {
+    uploadState.cgProject = detected;
+    var sel = document.getElementById('cg-project');
+    if (sel) sel.value = detected;
+    autoNote = '已自動認出係 ' + detected + '（Staff：' + detectedBy + '），已轉做 ' + (detected === 'CG' ? '60%' : '65%') + '。';
+  } else if (detected) {
+    autoNote = '已自動認出係 ' + detected + '（Staff：' + detectedBy + '）。';
   }
   // 學費：由學費表配對課程名，配對唔到就留空等 HR 填。
   var feeByCourse = {};
@@ -2228,7 +2251,7 @@ function parseCgRows(aoa, month) {
     return { course: c, fee: feeByCourse[c.toLowerCase()] != null ? feeByCourse[c.toLowerCase()] : null, present: groups[c].present, deduct: 0 };
   });
   uploadState.parsed = { kind: 'cg', courses: courses, counts: counts, reportMonth: month };
-  if (st) st.textContent = '解析完成：' + counts.total + ' 行，Present ' + counts.present + ' 人次，分 ' + courses.length + ' 個課程。請核對學費同扣堂，撳提交。';
+  if (st) st.textContent = '解析完成：' + counts.total + ' 行，Present ' + counts.present + ' 人次，分 ' + courses.length + ' 個課程。' + (autoNote ? autoNote : '') + '請核對學費同扣堂，撳提交。';
   renderUploadPreview();
 }
 
