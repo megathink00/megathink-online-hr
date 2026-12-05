@@ -1546,8 +1546,10 @@ function payslipPaperHtml(p) {
   // 2026-12-06 糧單稿件（用戶定）：邊界上下左右 2cm；公司 logo 做水印放中間，
   // 透明度 50%；上方只顯示員工姓名、職位、入職日期、薪金月份；下方唔再加註腳。
   // 2026-12-06 水印 logo（用戶定）：online 老師用 Mega Think Online logo
-  // （logo-online.svg）；CG／DRAWING 用舊 logo（logo.png）。Sophia Lui 用 online logo。
-  var watermarkSrc = (p.teacher === 'Jenny Yeung' || p.teacher === 'CG') ? 'logo.png' : 'logo-online.svg';
+  // （logo-online.svg）；CG／DRAWING 用 Mega Think Edu Ctr logo
+  // （logo-eductr.svg，用戶 2026-12-06 01:56 改咗，唔再用舊 logo.png）。
+  // Sophia Lui 用 online logo。
+  var watermarkSrc = (p.teacher === 'Jenny Yeung' || p.teacher === 'CG') ? 'logo-eductr.svg' : 'logo-online.svg';
   var html = '<div class="payslip-paper">' +
     '<div class="payslip-watermark"><img src="' + watermarkSrc + '" alt="MEGA THINK"></div>' +
     '<div class="payslip-content">' +
