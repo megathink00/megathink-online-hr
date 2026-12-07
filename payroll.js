@@ -90,34 +90,82 @@ function calcCourse(group, mathsCumulative) {
   };
 }
 
+// ---- 每月固定薪金（SPEC §19）----
+// 有 fixedMonthlySalary（>0）嘅老師，嗰個月出固定月薪。
+// 模式開關 fixedMonthlyMode：'replace'（預設，成個月就係固定月薪，堂費唔再計，
+// 糧單唔加堂費行）／'additional'（固定月薪＋堂費）。
+// 生效：fixedMonthlyFrom（YYYY-MM）優先，其次 joinDate 嗰個月；
+// 兩樣都無就恒生效（舊記錄兼容）。由部署後第一個計嘅月份起，唔按比例計。
+// 固定月薪計入月總同年度總數（online 老師，年度範圍 ONLINE＋CG＋DRAWING）。
+// 預設 'replace'（Jacky 前例：固定月薪即係唔計堂費）——用戶 2026-12-07 01:23 已確認代替堂費。
+// 開關位置：老師記錄 fixedMonthlyMode（'replace' | 'additional'），
+// 或者呢度 FIXED_MONTHLY_DEFAULT_MODE。改一行就轉到。
+var FIXED_MONTHLY_DEFAULT_MODE = 'replace';
+function resolveFixedMonthlyMode(mode) {
+  return mode === 'additional' ? 'additional' : FIXED_MONTHLY_DEFAULT_MODE;
+}
+function isFixedMonthlyEffective(month, joinDate, fromMonth) {
+  if (!month) return true;
+  var start = null;
+  if (fromMonth) start = String(fromMonth).slice(0, 7);
+  else if (joinDate) start = String(joinDate).slice(0, 7);
+  if (!start) return true;
+  return String(month).slice(0, 7) >= start;
+}
+function fixedMonthlyRow(amount) {
+  return {
+    course: '固定月薪', lessons: null, hours: 0,
+    subtotal1dp: round1(amount), exact: amount,
+    kind: 'fixed-monthly', splitUsed: null, module: 'online_split',
+  };
+}
+
 // ---- 每位老師全月計數 ----
 // groups: 每科一組（已按導師 × 課程 × 學費分好組）。
 // Sanko：網上所有堂一律固定費率／堂（預設 $300，費率由老師記錄 teachers.json 嘅 fixedLessonRate 決定，
 // HR 喺老師資料改呢個數就生效，唔使改 code），唔扣手續費，唔計入數學累計。
 // 呼叫者經 opts.fixedLessonRate 傳入費率；無傳入就預設 $300。
 // Curtis Kwok 嘅堂：呼叫者要喺傳入之前排除（status='excluded-curtis'，唔入 groups）。
+// 固定月薪（SPEC §19）：呼叫者經 opts.fixedMonthlySalary（>0）＋ opts.fixedMonthlyMode
+// （'replace' 預設／'additional'）＋ opts.month（'YYYY-MM'）＋ opts.joinDate
+// ＋ opts.fixedMonthlyFrom（YYYY-MM，優先過 joinDate）傳入。
 function calcTeacher(tutor, groups, mathsCumulative, opts = {}) {
   const isSanko = tutor === 'Sanko Tsang' || tutor === 'SANKO';
   // Sanko 固定費率：由老師記錄讀入，預設 $300（唔好寫死）。
   const sankoRate = (opts && opts.fixedLessonRate != null && isFinite(Number(opts.fixedLessonRate)) && Number(opts.fixedLessonRate) > 0)
     ? Number(opts.fixedLessonRate) : 300;
+  // 固定月薪：生效先計；replace 模式唔計堂費、糧單唔加堂費行。
+  const fixedAmount = (opts && opts.fixedMonthlySalary != null && isFinite(Number(opts.fixedMonthlySalary)) && Number(opts.fixedMonthlySalary) > 0)
+    ? Number(opts.fixedMonthlySalary) : 0;
+  const fixedMode = resolveFixedMonthlyMode(opts && opts.fixedMonthlyMode);
+  const fixedEffective = fixedAmount > 0 && isFixedMonthlyEffective(opts && opts.month, opts && opts.joinDate, opts && opts.fixedMonthlyFrom);
   const rows = [];
   let totalExact = 0;
-  for (const g of groups) {
-    if (isSanko && !opts.includeFaceToFaceSanko && g.source !== 'face-to-face') {
-      // Sanko 網上堂：固定費率／堂（只適用於 Sanko）。
-      const exact = sankoRate * g.lessons;
-      rows.push({ course: g.course, lessons: g.lessons, subtotal1dp: round1(exact), exact, kind: 'sanko-fixed', fixedRate: sankoRate, splitUsed: null });
-      totalExact += exact;
-      continue;
+  if (fixedEffective && fixedMode === 'replace') {
+    rows.push(fixedMonthlyRow(fixedAmount));
+    totalExact += fixedAmount;
+  } else {
+    for (const g of groups) {
+      if (isSanko && !opts.includeFaceToFaceSanko && g.source !== 'face-to-face') {
+        // Sanko 網上堂：固定費率／堂（只適用於 Sanko）。
+        const exact = sankoRate * g.lessons;
+        rows.push({ course: g.course, lessons: g.lessons, subtotal1dp: round1(exact), exact, kind: 'sanko-fixed', fixedRate: sankoRate, splitUsed: null });
+        totalExact += exact;
+        continue;
+      }
+      const r = calcCourse(g, mathsCumulative);
+      if (!r.found) {
+        rows.push({ course: g.course, lessons: g.lessons, subtotal1dp: null, exact: null, kind: 'missing-rule', splitUsed: null });
+        continue;
+      }
+      rows.push({ course: g.course, lessons: g.lessons, subtotal1dp: r.subtotal1dp, exact: r.exact, kind: r.kind, splitUsed: r.splitUsed });
+      totalExact += r.exact;
     }
-    const r = calcCourse(g, mathsCumulative);
-    if (!r.found) {
-      rows.push({ course: g.course, lessons: g.lessons, subtotal1dp: null, exact: null, kind: 'missing-rule', splitUsed: null });
-      continue;
+    if (fixedEffective) {
+      // additional 模式：堂費照計，再加固定月薪一行。
+      rows.push(fixedMonthlyRow(fixedAmount));
+      totalExact += fixedAmount;
     }
-    rows.push({ course: g.course, lessons: g.lessons, subtotal1dp: r.subtotal1dp, exact: r.exact, kind: r.kind, splitUsed: r.splitUsed });
-    totalExact += r.exact;
   }
   const subtotalSum1dp = rows.reduce((a, r) => a + (r.subtotal1dp || 0), 0);
   return {
@@ -171,6 +219,8 @@ var MEGATHINK_PAYROLL_EXPORTS = {
   round1, roundInt, chargePerLesson, netPerLesson,
   isMathsCourse, mathsTier, countMathsCumulative,
   splitForCourse, calcCourse, calcTeacher,
+  FIXED_MONTHLY_DEFAULT_MODE, resolveFixedMonthlyMode,
+  isFixedMonthlyEffective, fixedMonthlyRow,
   CG_INVOICE_AMOUNTS, CG_NO_INVOICE, cgTeacherAmount, cgFromEnrollment, drawingFromEnrollment,
   annualSourceForMonth,
 };
