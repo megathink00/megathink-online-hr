@@ -171,6 +171,23 @@ function api(action, extra) {
   });
 }
 
+// 將檔案讀成 base64（唔連 data: 前綴），俾合約正本／糧單 PDF 上傳用。
+// 2026-12-08 修：呢個函數之前漏咗定義，上傳一撳就出錯、畫面永遠停喺「上傳緊…」。
+function readFileAsBase64(file) {
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var result = String(reader.result || '');
+      var comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = function () {
+      reject(new Error('讀唔到檔案，請再揀一次。'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 // 唔使登入都可以攞嘅後端狀態（doGet）。
 function backendStatus() {
   if (!CONFIGURED) return Promise.resolve({ status: 'not-configured' });
