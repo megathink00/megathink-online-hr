@@ -1375,6 +1375,20 @@ function renderTeacherDetail(t, priv, contractsRes) {
     '　入職：' + esc(t.joinDate || '') + '　別名：' + esc((t.aliases || []).join('、') || '—') + '</p>';
   if (t.notes) html += '<p class="text-xs text-slate-500 mt-1">備註：' + esc(t.notes) + '</p>';
 
+  // 合約分成（詳細）：2026-12-09 用戶要求喺每位老師資料詳細睇到合約寫嘅分成。
+  html += '<div class="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">' +
+    '<h4 class="text-sm font-bold text-slate-900">合約分成（詳細）</h4>';
+  if (t.contractSplitDetail && t.contractSplitDetail.length) {
+    html += '<ul class="list-disc pl-5 text-sm text-slate-700 mt-2 space-y-1">' +
+      t.contractSplitDetail.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') +
+      '</ul>';
+  } else if (t.contractDefaultSplit != null) {
+    html += '<p class="text-sm text-slate-700 mt-2">合約預設分成：老師 ' + Math.round(t.contractDefaultSplit * 100) + '%（公司 ' + Math.round((1 - t.contractDefaultSplit) * 100) + '%）。</p>';
+  } else {
+    html += '<p class="text-sm text-slate-500 mt-2">未入合約分成詳細資料。請上傳合約正本，或者將合約俾 Muse 認資料後入返。</p>';
+  }
+  html += '<p class="text-xs text-slate-500 mt-2">網上堂分成以扣除手續費後嘅實收金額計；實體堂唔扣手續費。</p></div>';
+
   // 離職開關
   html += '<p class="text-sm mt-4"><strong>標記離職／恢復在職：</strong> ' +
     (t.status === 'active' ? '而家係在職。' : '而家係已離職（唔計薪、唔出糧單，歷史糧單保留）。') +
@@ -1759,8 +1773,8 @@ function renderPayslipsBody(data) {
   }).join('');
   var batchPanelHtml = '<div id="batchPayslipPanel" class="hidden mt-4 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">' +
     '<div class="flex flex-wrap items-start justify-between gap-3">' +
-    '<div><div class="text-sm font-bold text-slate-900">批量列印所選糧單</div>' +
-    '<p class="text-xs text-slate-500 mt-1">勾選要列印嘅老師，再一次過列印；每位老師一頁。</p></div>' +
+    '<div><div class="text-sm font-bold text-slate-900">批量導出糧單 PDF（每位老師一個獨立檔案）</div>' +
+    '<p class="text-xs text-slate-500 mt-1">勾選老師，撳導出之後每位老師會各自下載一個 PDF 檔案，可以逐份俾返老師。第一次瀏覽器可能會問准唔准下載多個檔案，請揀允許。</p></div>' +
     '<span id="batchPayslipCount" class="rounded-full bg-white px-3 py-1 text-xs font-semibold text-indigo-700 border border-indigo-100">已選 ' + batchSelectedCount + ' 位</span></div>' +
     '<div class="flex flex-wrap gap-2 mt-3">' +
     '<button type="button" data-batch-select="all" class="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg transition">全選</button>' +
@@ -1768,7 +1782,7 @@ function renderPayslipsBody(data) {
     '<button type="button" data-batch-select="none" class="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg transition">清除選擇</button></div>' +
     '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 mt-3 max-h-80 overflow-y-auto pr-1">' + batchRows + '</div>' +
     '<div class="flex flex-wrap items-center gap-3 mt-4">' +
-    '<button type="button" id="btnPrintSelected" class="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-medium rounded-xl shadow-sm transition"' + (batchSelectedCount ? '' : ' disabled') + '><i data-lucide="printer" class="w-4 h-4"></i><span id="btnPrintSelectedLabel">列印所選糧單（' + batchSelectedCount + ' 張）</span></button>' +
+    '<button type="button" id="btnPrintSelected" class="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-medium rounded-xl shadow-sm transition"' + (batchSelectedCount ? '' : ' disabled') + '><i data-lucide="printer" class="w-4 h-4"></i><span id="btnPrintSelectedLabel">導出所選糧單 PDF（' + batchSelectedCount + ' 份）</span></button>' +
     '<span id="batchPayslipStatus" class="text-xs text-slate-500"></span></div></div>';
   var html = '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
     '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="printer" class="w-5 h-5 text-indigo-600"></i> 中文糧單預覽與列印</h2>' +
@@ -1783,7 +1797,7 @@ function renderPayslipsBody(data) {
     '</select></div></div>' +
     '<div class="flex flex-wrap gap-2 mt-4">' +
     '<button type="button" id="btnPrintSingle" class="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition"><i data-lucide="printer" class="w-4 h-4"></i> 列印呢張糧單</button>' +
-    '<button type="button" id="btnToggleBatchPrint" aria-expanded="false" aria-controls="batchPayslipPanel" class="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-sm font-medium rounded-xl transition"><i data-lucide="list-checks" class="w-4 h-4"></i> 批量列印所選糧單</button>' +
+    '<button type="button" id="btnToggleBatchPrint" aria-expanded="false" aria-controls="batchPayslipPanel" class="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-sm font-medium rounded-xl transition"><i data-lucide="list-checks" class="w-4 h-4"></i> 批量導出糧單 PDF</button>' +
     '<button type="button" id="btnPrintAll" class="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">列印全部糧單</button>' +
     '</div>' + batchPanelHtml +
     (session.role === 'HR'
@@ -1809,7 +1823,7 @@ function renderPayslipsBody(data) {
     var printBtn = $('btnPrintSelected');
     var printLabel = $('btnPrintSelectedLabel');
     if (countEl) countEl.textContent = '已選 ' + count + ' 位';
-    if (printLabel) printLabel.textContent = '列印所選糧單（' + count + ' 張）';
+    if (printLabel) printLabel.textContent = '導出所選糧單 PDF（' + count + ' 份）';
     if (printBtn) printBtn.disabled = count === 0;
   }
   function setBatchSelection(names) {
@@ -1843,7 +1857,7 @@ function renderPayslipsBody(data) {
     var selected = tutorNames.filter(function (name) {
       return state.payslipBatchSelected.indexOf(name) !== -1;
     });
-    printSelectedPayslips(selected);
+    exportSelectedPayslipPdfs(selected);
   });
   var pdfFile = $('payslipPdfFile');
   if (pdfFile) pdfFile.addEventListener('change', function () {
@@ -1952,23 +1966,87 @@ function printPayslipsByNames(names) {
   });
 }
 
-function printSelectedPayslips(names) {
+// 2026-12-09 用戶澄清：批量唔係一次過列印，而係勾選幾位老師，
+// 每位老師各自導出一個獨立 PDF 檔案，逐份俾返老師。
+function exportSelectedPayslipPdfs(names) {
   if (!names || !names.length) {
-    showToast('請先勾選要列印嘅老師。');
+    showToast('請先勾選要導出糧單嘅老師。');
+    return;
+  }
+  if (typeof html2canvas === 'undefined' || !window.jspdf) {
+    showToast('PDF 導出工具載入唔到，請重新整理頁面再試。');
     return;
   }
   var btn = $('btnPrintSelected');
   var status = $('batchPayslipStatus');
+  var month = state.payPeriod;
   if (btn) btn.disabled = true;
-  if (status) status.textContent = '準備緊 ' + names.length + ' 張糧單…';
-  printPayslipsByNames(names).then(function () {
-    if (status) status.textContent = '';
+  var done = 0;
+  var chain = Promise.resolve();
+  names.forEach(function (name, idx) {
+    chain = chain.then(function () {
+      if (status) status.textContent = '導出緊 ' + (idx + 1) + '／' + names.length + '：' + name + '…';
+      return api('payslip', { month: month, teacher: name }).then(function (p) {
+        return payslipToPdfBlob(p).then(function (blob) {
+          downloadBlob(month + '_' + name + '_支付員工薪金單據.pdf', blob);
+          done++;
+          // 逐份下載之間停一停，避免瀏覽器擋住連續下載。
+          return new Promise(function (r) { setTimeout(r, 600); });
+        });
+      });
+    });
+  });
+  chain.then(function () {
+    if (status) status.textContent = '已導出 ' + done + ' 份 PDF（每位老師一個檔案），請喺下載資料夾查看。';
   }).catch(function (e) {
-    if (status) status.textContent = '';
-    showToast('列印失敗：' + e.message);
+    if (status) status.textContent = '導出停咗（已完成 ' + done + ' 份）：' + e.message;
+    showToast('導出失敗：' + e.message);
   }).then(function () {
     if (btn) btn.disabled = false;
   });
+}
+
+function payslipToPdfBlob(p) {
+  var holder = document.createElement('div');
+  holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:21cm;background:#ffffff;';
+  holder.innerHTML = payslipPaperHtml(p);
+  document.body.appendChild(holder);
+  var paper = holder.querySelector('.payslip-paper');
+  paper.style.border = '0';
+  paper.style.boxShadow = 'none';
+  paper.style.width = '21cm';
+  paper.style.minHeight = '29.7cm';
+  var imgs = holder.querySelectorAll('img');
+  var waits = Array.prototype.map.call(imgs, function (img) {
+    return img.complete ? Promise.resolve() : new Promise(function (r) {
+      img.onload = r; img.onerror = r;
+    });
+  });
+  return Promise.all(waits).then(function () {
+    return html2canvas(paper, { scale: 2, backgroundColor: '#ffffff', useCORS: true });
+  }).then(function (canvas) {
+    var jsPDF = window.jspdf.jsPDF;
+    var pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+    pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, 210, 297);
+    return pdf.output('blob');
+  }).then(function (blob) {
+    document.body.removeChild(holder);
+    return blob;
+  }).catch(function (e) {
+    if (holder.parentNode) document.body.removeChild(holder);
+    throw e;
+  });
+}
+
+function downloadBlob(fileName, blob) {
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
 }
 
 function printAllPayslips() {
