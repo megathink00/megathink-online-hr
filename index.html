@@ -165,6 +165,10 @@
 <!-- 糧單逐位導出獨立 PDF 用（html2canvas + jsPDF，CDN） -->
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<!-- 合約自動讀取用：PDF 文字（pdf.js）、Word 文字（mammoth）、相片 OCR（Tesseract） -->
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.0/dist/tesseract.min.js"></script>
 <!-- Google Identity Services（第一重 Google 登入用；未設定 OAUTH_CLIENT_ID 就唔載入） -->
 <script src="config.js" onerror="window.__configMissing=true"></script>
 <script src="payroll.js"></script>

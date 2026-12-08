@@ -198,6 +198,114 @@ function readFileAsBase64(file) {
   });
 }
 
+// ---- 合約自動讀取（2026-12-09 用戶要求新增）----
+// PDF 用 pdf.js 讀文字、Word (.docx) 用 mammoth、相片用 Tesseract OCR。
+// 只抽科目／分成／時薪／固定金額／生效日期；身份證、銀行戶口、MPF、
+// 地址、電話、電郵一律唔抽、唔顯示、唔儲存。
+function extractContractText(file) {
+  var name = String(file.name || '').toLowerCase();
+  if (/\.pdf$/.test(name)) {
+    if (!window.pdfjsLib) return Promise.reject(new Error('PDF 讀取工具載入唔到'));
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+    return file.arrayBuffer().then(function (buf) {
+      return window.pdfjsLib.getDocument({ data: buf }).promise;
+    }).then(function (pdf) {
+      var pages = [];
+      var chain = Promise.resolve();
+      for (var i = 1; i <= pdf.numPages; i++) {
+        (function (pageNo) {
+          chain = chain.then(function () {
+            return pdf.getPage(pageNo).then(function (page) {
+              return page.getTextContent();
+            }).then(function (tc) {
+              pages.push(tc.items.map(function (it) { return it.str; }).join('\n'));
+            });
+          });
+        })(i);
+      }
+      return chain.then(function () { return pages.join('\n'); });
+    });
+  }
+  if (/\.docx$/.test(name)) {
+    if (!window.mammoth) return Promise.reject(new Error('Word 讀取工具載入唔到'));
+    return file.arrayBuffer().then(function (buf) {
+      return window.mammoth.extractRawText({ arrayBuffer: buf });
+    }).then(function (res) { return res.value || ''; });
+  }
+  if (/\.(jpg|jpeg|png)$/.test(name)) {
+    if (!window.Tesseract) return Promise.reject(new Error('OCR 工具載入唔到'));
+    return window.Tesseract.recognize(file, 'eng+chi_tra').then(function (res) {
+      return (res && res.data && res.data.text) || '';
+    });
+  }
+  return Promise.reject(new Error('只支援 PDF／Word (.docx)／相片合約'));
+}
+
+function parseContractText(text) {
+  var raw = String(text || '');
+  var lines = [];
+  var seen = {};
+  function add(line) {
+    line = String(line || '').replace(/\s+/g, ' ').trim();
+    if (!line || seen[line]) return;
+    if (/id\/passport|identity|hkid|bank|account no|mpf|address|telephone|phone|email/i.test(line)) return;
+    seen[line] = true;
+    lines.push(line);
+  }
+  // 生效日期
+  var effectiveDate = null;
+  var dm = raw.match(/(?:with effect from|commence on|effective from)\s*(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/i);
+  if (dm) {
+    effectiveDate = dm[3] + '-' + String(dm[2]).padStart(2, '0') + '-' + String(dm[1]).padStart(2, '0');
+  } else {
+    var months = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
+    var dm2 = raw.match(/(\d{1,2})(?:st|nd|rd|th)?\s+day of\s+_?([A-Za-z]{3,9})\.?_?\s+(\d{4})/i);
+    if (dm2 && months[dm2[2].slice(0, 3).toLowerCase()]) {
+      effectiveDate = dm2[3] + '-' + months[dm2[2].slice(0, 3).toLowerCase()] + '-' + String(dm2[1]).padStart(2, '0');
+    }
+  }
+  // 科目
+  var subjectWords = ['Maths', 'Math', 'Chinese', 'English', 'Science', 'Humanities', 'Physics', 'Chemistry', 'Biology', 'Economics', 'General Studies'];
+  var subjects = [];
+  subjectWords.forEach(function (w) {
+    if (new RegExp('\\b' + w + '\\b', 'i').test(raw) && subjects.indexOf(w === 'Math' ? 'Maths' : w) === -1) {
+      subjects.push(w === 'Math' ? 'Maths' : w);
+    }
+  });
+  // 逐行搵分成比例，連埋上一行科目做上下文
+  var rawLines = raw.split(/\n+/).map(function (s) { return s.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+  var context = '';
+  rawLines.forEach(function (line) {
+    if (/primary|secondary|s1|s2|s3|s4|s5|s6|math|chinese|english|science|humanities|physics|chemistry|biology/i.test(line) &&
+        line.length < 90 && !/ratio|split|attendances|below|above/i.test(line)) {
+      context = line.replace(/[●•\-–—:：]+$/g, '').trim();
+    }
+    var tier = line.match(/for\s+(\d+)\s+attendances?\s+or\s+below\s*[:：]?\s*(\d{1,3})\s*\/\s*(\d{1,3})/i);
+    var tier2 = line.match(/for\s+(\d+)\s+to\s+(\d+)\s+attendances?\s*[:：]?\s*(\d{1,3})\s*\/\s*(\d{1,3})/i);
+    var tier3 = line.match(/for\s+(\d+)\s+attendances?\s+or\s+above\s*[:：]?\s*(\d{1,3})\s*\/\s*(\d{1,3})/i);
+    if (tier) { add((context ? context + '：' : '') + '每月出席 ≤' + tier[1] + ' 堂，老師 ' + tier[3] + '%（公司 ' + tier[2] + '%）'); return; }
+    if (tier2) { add((context ? context + '：' : '') + '每月出席 ' + tier2[1] + '–' + tier2[2] + ' 堂，老師 ' + tier2[4] + '%（公司 ' + tier2[3] + '%）'); return; }
+    if (tier3) { add((context ? context + '：' : '') + '每月出席 ≥' + tier3[1] + ' 堂，老師 ' + tier3[3] + '%（公司 ' + tier3[2] + '%）'); return; }
+    var ratio = line.match(/(\d{1,3})\s*\/\s*(\d{1,3})\s+ratio/i) || line.match(/split[^0-9]*(\d{1,3})\s*\/\s*(\d{1,3})/i);
+    if (ratio && Number(ratio[1]) + Number(ratio[2]) === 100) {
+      add((context ? context + '：' : '') + '固定分成老師 ' + ratio[2] + '%（公司 ' + ratio[1] + '%）');
+      return;
+    }
+    var pct = line.match(/(?:tutor|teacher)[^0-9%]{0,30}(\d{1,3})\s*%/i);
+    if (pct && Number(pct[1]) > 0 && Number(pct[1]) < 100) {
+      add((context ? context + '：' : '') + '老師 ' + pct[1] + '%');
+    }
+  });
+  // 時薪／固定金額
+  var hourly = raw.match(/\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)(?:hour|小時)/i);
+  if (hourly) add('時薪 $' + hourly[1] + '／小時');
+  var fixedLesson = raw.match(/\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)(?:lesson|堂)/i);
+  if (fixedLesson) add('固定 $' + fixedLesson[1] + '／堂');
+  if (!lines.length) add('（自動讀取搵唔到分成比例，請人手填返合約分成）');
+  return { effectiveDate: effectiveDate, subjects: subjects, lines: lines };
+}
+
 // 唔使登入都可以攞嘅後端狀態（doGet）。
 function backendStatus() {
   if (!CONFIGURED) return Promise.resolve({ status: 'not-configured' });
@@ -1378,9 +1486,16 @@ function renderTeacherDetail(t, priv, contractsRes) {
   // 合約分成（詳細）：2026-12-09 用戶要求喺每位老師資料詳細睇到合約寫嘅分成。
   html += '<div class="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">' +
     '<h4 class="text-sm font-bold text-slate-900">合約分成（詳細）</h4>';
-  if (t.contractSplitDetail && t.contractSplitDetail.length) {
+  var parsedContractLines = [];
+  ((contractsRes && contractsRes.contracts) || []).forEach(function (c) {
+    if (c.note && c.note.indexOf('合約分成：') === 0) {
+      parsedContractLines = c.note.replace('合約分成：', '').split('；').filter(Boolean);
+    }
+  });
+  var splitDetailLines = parsedContractLines.length ? parsedContractLines : (t.contractSplitDetail || []);
+  if (splitDetailLines.length) {
     html += '<ul class="list-disc pl-5 text-sm text-slate-700 mt-2 space-y-1">' +
-      t.contractSplitDetail.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') +
+      splitDetailLines.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') +
       '</ul>';
   } else if (t.contractDefaultSplit != null) {
     html += '<p class="text-sm text-slate-700 mt-2">合約預設分成：老師 ' + Math.round(t.contractDefaultSplit * 100) + '%（公司 ' + Math.round((1 - t.contractDefaultSplit) * 100) + '%）。</p>';
@@ -1460,7 +1575,8 @@ function renderTeacherDetail(t, priv, contractsRes) {
     '<label class="text-sm">生效日期 <input type="date" id="contract-effective" class="px-2 py-1.5 border border-slate-300 rounded-lg text-sm"></label> ' +
     '<label class="text-sm">渠道 <select id="contract-channel" class="px-2 py-1.5 border border-slate-300 rounded-lg text-sm"><option value="online">網上</option><option value="inperson">實體</option><option value="fixed">固定項目</option></select></label> ' +
     '<span class="text-xs text-slate-500" id="contract-upload-status"></span></p>' +
-    '<p class="text-xs text-slate-500">上傳相片唔會自動讀出資料：身份證、銀行戶口、MPF 一律唔會由上傳檔案抽出；科目／分成等資料由 HR 喺介面人手核對後先寫入。</p>';
+    '<p class="text-xs text-slate-500">上傳合約會自動讀取科目、分成比例、時薪／固定金額同生效日期（PDF／Word 直接讀文字，相片用 OCR）。讀完會先俾 HR 核對，確認先上傳同儲存。身份證、銀行戶口、MPF、地址、電話一律唔會抽出或顯示。</p>' +
+    '<div id="contract-parse-preview"></div>';
   html += '<p class="mt-3"><button type="button" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition" id="copy-split-btn">抄返其他老師嘅分成（去「其他課程」加規則）</button></p>';
   html += '</div>';
   box.innerHTML = html;
@@ -1576,19 +1692,55 @@ function renderTeacherDetail(t, priv, contractsRes) {
     var f = cu.files && cu.files[0];
     if (!f) return;
     var st = $('contract-upload-status');
-    if (st) st.textContent = '上傳緊…';
-    readFileAsBase64(f).then(function (b64) {
-      return api('contracts', {
-        op: 'upload', teacher: t.payslipName, fileName: f.name,
-        mimeType: f.type || 'application/octet-stream', contentBase64: b64,
-        channel: $('contract-channel').value,
-        effectiveDate: $('contract-effective').value || null
+    var preview = $('contract-parse-preview');
+    if (st) st.textContent = '讀取合約內容緊…（相片 OCR 可能要等一陣）';
+    extractContractText(f).then(function (text) {
+      var parsed = parseContractText(text);
+      if (parsed.effectiveDate && !$('contract-effective').value) {
+        $('contract-effective').value = parsed.effectiveDate;
+      }
+      if (st) st.textContent = '已讀取，請核對下面資料先確認上傳。';
+      if (!preview) return;
+      preview.innerHTML =
+        '<div class="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-4">' +
+        '<h4 class="text-sm font-bold text-amber-900">自動讀取結果 — 請核對（可以改）</h4>' +
+        '<p class="text-xs text-amber-800 mt-1">檔案：' + esc(f.name) +
+        (parsed.subjects.length ? '　科目：' + esc(parsed.subjects.join('、')) : '') +
+        (parsed.effectiveDate ? '　生效日期：' + esc(parsed.effectiveDate) : '') + '</p>' +
+        '<label class="block text-xs font-semibold text-slate-700 mt-3">合約分成（每行一項，確認後會儲存喺老師詳細頁）' +
+        '<textarea id="contract-parsed-lines" rows="6" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">' +
+        esc(parsed.lines.join('\n')) + '</textarea></label>' +
+        '<p class="text-xs text-slate-500 mt-2">注意：呢度儲存嘅係合約分成詳細資料俾 HR 查看；計糧用嘅分成規則如果係新課程，仍然要喺「新增規則」按課程名加入，系統唔會自己估課程名。</p>' +
+        '<div class="flex flex-wrap gap-2 mt-3">' +
+        '<button type="button" id="contract-confirm-upload" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">確認無誤，上傳並儲存分成</button>' +
+        '<button type="button" id="contract-cancel-upload" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">取消</button>' +
+        '<span class="text-xs text-slate-500" id="contract-confirm-status"></span></div></div>';
+      $('contract-cancel-upload').addEventListener('click', function () {
+        preview.innerHTML = '';
+        if (st) st.textContent = '已取消，未上傳。';
+        cu.value = '';
       });
-    }).then(function () {
-      if (st) st.textContent = '已上傳。';
-      loadTeacherDetail(t.id);
+      $('contract-confirm-upload').addEventListener('click', function () {
+        var cst = $('contract-confirm-status');
+        var lines = $('contract-parsed-lines').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+        if (cst) cst.textContent = '上傳緊…';
+        readFileAsBase64(f).then(function (b64) {
+          return api('contracts', {
+            op: 'upload', teacher: t.payslipName, fileName: f.name,
+            mimeType: f.type || 'application/octet-stream', contentBase64: b64,
+            channel: $('contract-channel').value,
+            effectiveDate: $('contract-effective').value || parsed.effectiveDate || null,
+            note: lines.length ? '合約分成：' + lines.join('；') : ''
+          });
+        }).then(function () {
+          if (st) st.textContent = '已上傳，合約分成已儲存。';
+          loadTeacherDetail(t.id);
+        }).catch(function (e) {
+          if (cst) cst.textContent = '上傳失敗：' + e.message;
+        });
+      });
     }).catch(function (e) {
-      if (st) st.textContent = '上傳失敗：' + e.message;
+      if (st) st.textContent = '讀取失敗：' + e.message + '。可以再試，或者將合約俾 Muse 認資料。';
     });
   });
   box.querySelectorAll('[data-contract-download]').forEach(function (b) {
