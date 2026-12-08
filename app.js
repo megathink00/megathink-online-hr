@@ -147,11 +147,17 @@ function api(action, extra) {
       if (Object.prototype.hasOwnProperty.call(extra, k)) body[k] = extra[k];
     }
   }
+  // 2026-12-08 修：後端無回應嗰陣唔好無限等（畫面停喺「提交緊…」）。
+  // 90 秒無回應就停低報錯，等 HR 知未入到、可以再試，唔使估。
+  var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = controller ? setTimeout(function () { controller.abort(); }, 90000) : null;
   return fetch(APPS_SCRIPT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal: controller ? controller.signal : undefined
   }).then(function (resp) {
+    if (timer) clearTimeout(timer);
     if (!resp.ok) throw new Error('後端 HTTP ' + resp.status + '，請稍後再試。');
     return resp.json();
   }).then(function (data) {
@@ -164,6 +170,10 @@ function api(action, extra) {
     }
     return data;
   }).catch(function (e) {
+    if (timer) clearTimeout(timer);
+    if (e && e.name === 'AbortError') {
+      throw new Error('後端 90 秒無回應，今次未確認入到。請重新整理頁面睇下數據有冇更新，無先再提交一次。');
+    }
     if (e && e.message && e.message.indexOf('Failed to fetch') !== -1) {
       throw new Error('連唔到後端：請檢查網絡／APPS_SCRIPT_URL 係咪啱，後端係咪部署好。');
     }
