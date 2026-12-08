@@ -2294,6 +2294,29 @@ function parseUploadFile(file) {
   r2.readAsArrayBuffer(file);
 }
 
+// 2026-12-08 修：上傳欄預設來源係 TP，用戶上傳 EnrollmentDetail_Report
+// 而唔記得轉下拉選單，份表就會用 TP 解析器讀、入唔到實體堂，糧單唔更新。
+// 而家自動偵測：內容係 Enrollment Detail Report 就自動轉做實體來源
+// （用戶已揀 CG／DRAWING 嗰陣唔轉，嗰個係有心揀嘅）。
+function detectEnrollmentAoa(aoa) {
+  for (var i = 0; i < Math.min(aoa.length, 15); i++) {
+    var text = (aoa[i] || []).join(' ').toLowerCase();
+    if (text.indexOf('enrollment detail report') !== -1) return true;
+    if (text.indexOf('staff') !== -1 && text.indexOf('paid amount') !== -1 &&
+        text.indexOf('attendance') !== -1) return true;
+  }
+  return false;
+}
+function autoSwitchToEnrollment(aoa) {
+  if (uploadState.source !== 'tp') return;
+  if (!detectEnrollmentAoa(aoa)) return;
+  uploadState.source = 'enrollment';
+  var sel = $('upload-source');
+  if (sel) sel.value = 'enrollment';
+  var st = uploadStatusEl();
+  if (st) st.textContent = '偵測到 EnrollmentDetail_Report，已自動轉做「實體／其他」來源。';
+}
+
 function handleWorkbook(wb, month) {
   var source = uploadState.source;
   // TP：用「TP Student」表；Enrollment／CG：用第一張有數據嘅表（通常係 EnrollmentDetail_Report）。
@@ -2307,6 +2330,8 @@ function handleWorkbook(wb, month) {
   }
   var ws = wb.Sheets[sheetName];
   var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
+  autoSwitchToEnrollment(aoa);
+  source = uploadState.source;
   if (source === 'cg') parseCgSheet(aoa, month);
   else if (source === 'tp') parseTpSheet(aoa, month);
   else parseEnrollmentSheet(aoa, month);
@@ -2314,6 +2339,7 @@ function handleWorkbook(wb, month) {
 
 function handleParsedText(text, month) {
   var aoa = parseCsv(text);
+  autoSwitchToEnrollment(aoa);
   if (uploadState.source === 'cg') parseCgSheet(aoa, month);
   else if (uploadState.source === 'tp') parseTpSheet(aoa, month);
   else parseEnrollmentSheet(aoa, month);
