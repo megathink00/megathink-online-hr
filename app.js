@@ -476,6 +476,7 @@ var NAV = [
   { id: 'annual', roles: ['HR', 'director'] },
   { id: 'automation', roles: ['HR'] },
   { id: 'cg', roles: ['HR'] },
+  { id: 'claims', roles: ['HR', 'director'] },
   { id: 'contracts', roles: ['HR'] },
   { id: 'courses', roles: ['HR'] },
   { id: 'settings', roles: ['HR'] }
@@ -546,6 +547,13 @@ function enterApp() {
     b.style.display = session.role === 'HR' ? '' : 'none';
   });
   refreshIcons();
+  // Edward 待批紅點（建議2）
+  api('claims', { op: 'get' }).then(function (res) {
+    var badge = $('claimsBadge');
+    if (badge && res.pendingApprovalCount > 0) {
+      badge.hidden = false; badge.textContent = res.pendingApprovalCount;
+    }
+  }).catch(function () {});
   // 預設月份去最近有數據嘅月份，唔係今日月份。
   probeMonths().then(function (m) {
     state.defaultMonth = m;
@@ -572,6 +580,7 @@ function switchTab(tabName) {
     annual: renderAnnual,
     automation: renderAutomation,
     cg: renderCg,
+    claims: renderClaims,
     contracts: renderContracts,
     courses: renderCourses,
     settings: renderSettings
@@ -3745,6 +3754,381 @@ function renderSettings() {
 // ---------------------------------------------------------------------------
 // §19. 初始化
 // ---------------------------------------------------------------------------
+// ============================================================================
+// 公司付款／Claim（2026-12-10 定案）
+// HR 影相 OCR 入數（全部欄位可改）→ 提交 Edward → 批准/退回（唔使原因）
+// → 報告 PDF（憑證＋收據逐頁）存 claim 夾＋App 存檔。唔印紙唔簽名。
+// ============================================================================
+var CLAIMANTS = ['Biki', 'Edward', 'Stephanie', 'Henry'];
+var CLAIM_CATEGORIES = ['清潔', '水電', '廣告', '傢俬設備', '交通', '餐飲', '政府費用', '影印機', '郵費', '雜項'];
+var claimsState = { data: null, canApprove: false, isHR: false, search: '', receiptFileId: null, receiptDataUrl: null };
+
+function cleaningSaturdays(month) {
+  var p = String(month || '').split('-'), y = Number(p[0]), m = Number(p[1]), out = [];
+  if (!y || !m) return out;
+  var d = new Date(y, m - 1, 1);
+  while (d.getMonth() === m - 1) {
+    if (d.getDay() === 6) out.push(y + '-' + String(m).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'));
+    d.setDate(d.getDate() + 1);
+  }
+  return out;
+}
+function cleaningFee(month) { return 7000 + cleaningSaturdays(month).length * 200; }
+
+function claimProblems(rec, all) {
+  var problems = [];
+  if (CLAIMANTS.indexOf(rec.claimant) === -1) problems.push('claim人唔啱');
+  if (!(Number(rec.amount) > 0)) problems.push('銀碼空白或唔合理');
+  if (!rec.date || !/^\d{4}-\d{2}-\d{2}$/.test(rec.date)) problems.push('日期唔合理');
+  if (rec.type === 'claim' && rec.status !== '歷史記錄' && !rec.receiptFileId) problems.push('冇收據相');
+  (all || []).forEach(function (o) {
+    if (o.id !== rec.id && o.status !== 'duplicate-excluded' && o.claimant === rec.claimant &&
+        o.date === rec.date && Number(o.amount) === Number(rec.amount) &&
+        String(o.description || '') === String(rec.description || '')) problems.push('同' + o.id + '重複');
+  });
+  return problems;
+}
+
+// OCR 文字抽商戶/日期/銀碼（中英文、印刷手寫；抽唔準由 HR 改，全部欄位可改）
+function parseReceiptText(text) {
+  var t = String(text || '');
+  var amounts = [];
+  var re = /\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})|\d+\.\d{2})/g, mm;
+  while ((mm = re.exec(t))) { var v = Number(mm[1].replace(/,/g, '')); if (v > 0 && v < 1000000) amounts.push(v); }
+  var amount = amounts.length ? Math.max.apply(null, amounts) : null;
+  var date = null;
+  var dm = t.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/) || t.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (dm) {
+    if (dm[1].length === 4) date = dm[1] + '-' + String(dm[2]).padStart(2, '0') + '-' + String(dm[3]).padStart(2, '0');
+    else date = dm[3] + '-' + String(dm[2]).padStart(2, '0') + '-' + String(dm[1]).padStart(2, '0');
+  }
+  var lines = t.split(/\n+/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 1; });
+  return { amount: amount, date: date, merchant: lines.length ? lines[0].slice(0, 40) : '' };
+}
+
+// 收據相方向修正（建議4基本版）：按 EXIF 方向旋正，輸出 JPEG dataURL
+function normalizeReceiptImage(file) {
+  return createImageBitmap(file, { imageOrientation: 'from-image' }).then(function (bmp) {
+    var canvas = document.createElement('canvas');
+    var scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.85);
+  }).catch(function () {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(r.result); };
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  });
+}
+
+function renderClaims() {
+  var sec = tabEl('claims');
+  if (!sec) return;
+  sec.innerHTML = viewLoading('載入公司付款／Claim…');
+  api('claims', { op: 'get' }).then(function (res) {
+    claimsState.data = res.data; claimsState.canApprove = res.canApprove; claimsState.isHR = res.isHR;
+    renderClaimsBody(res);
+  }).catch(function (e) { sec.innerHTML = viewError(e.message); });
+}
+
+function renderClaimsBody(res) {
+  var sec = tabEl('claims');
+  var data = claimsState.data;
+  var month = state.payPeriod || todayMonth();
+  var records = data.records || [];
+  var monthRecs = records.filter(function (r) { return r.month === month && r.status !== 'duplicate-excluded'; });
+  var claimTotal = monthRecs.filter(function (r) { return r.type === 'claim'; })
+    .reduce(function (s, r) { return s + Number(r.amount); }, 0);
+  var autoTotal = monthRecs.filter(function (r) { return r.type === 'autodebit'; })
+    .reduce(function (s, r) { return s + Number(r.amount); }, 0);
+  // 每月使費對比（建議6）
+  var prevD = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 2, 1);
+  var prevMonth = prevD.getFullYear() + '-' + String(prevD.getMonth() + 1).padStart(2, '0');
+  var catTotals = {};
+  records.forEach(function (r) {
+    if (r.status === 'duplicate-excluded') return;
+    if (r.month === month) { catTotals[r.category] = catTotals[r.category] || { cur: 0, prev: 0 }; catTotals[r.category].cur += Number(r.amount); }
+    if (r.month === prevMonth) { catTotals[r.category] = catTotals[r.category] || { cur: 0, prev: 0 }; catTotals[r.category].prev += Number(r.amount); }
+  });
+  // 合約到期前30日紅燈
+  var today = new Date(); var soon = new Date(today.getTime() + 30 * 86400000);
+  var dueContracts = (data.contracts || []).filter(function (c) {
+    return c.nextDueDate && new Date(c.nextDueDate) <= soon && Number(c.totalAmount) > Number(c.paidAmount || 0);
+  });
+  var html = '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<h2 class="text-base font-bold text-slate-900">公司付款／Claim</h2>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">' + esc(monthLabel(month)) +
+    ' Claim 合共 ' + money2(claimTotal) + '　·　自動轉帳 ' + money2(autoTotal) +
+    '　·　待 Edward 批：' + res.pendingApprovalCount + ' 份（' + money2(res.pendingApprovalTotal) + '）</p>';
+  if (dueContracts.length) {
+    html += '<p class="mt-2 text-sm font-medium text-rose-600">合約到期提醒（30日內）：' +
+      dueContracts.map(function (c) {
+        return esc(c.name) + ' ' + esc(c.nextDueDate) + ' 尚欠 ' + money2(Number(c.totalAmount) - Number(c.paidAmount || 0));
+      }).join('；') + '</p>';
+  }
+  html += '<div class="mt-3 text-xs text-slate-600">每月使費對比（今月 vs 上月）：' +
+    Object.keys(catTotals).map(function (c) {
+      return esc(c) + ' ' + money2(catTotals[c].cur) + '（上月 ' + money2(catTotals[c].prev) + '）';
+    }).join('　·　') + '</div></div>';
+
+  // 待批報告（建議2紅點）＋付款清單（建議3）
+  var reports = data.reports || [];
+  if (reports.length) {
+    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold">Claim 報告</h3>' +
+      reports.map(function (r) {
+        var statusText = { submitted: '待 Edward 批', approved: '已批准', returned: '已退回，HR 檢查後再交', draft: '草稿' }[r.status] || r.status;
+        var btns = '';
+        if (r.status === 'submitted' && claimsState.canApprove) {
+          btns = ' <button type="button" class="px-3 py-1.5 bg-emerald-600 text-white text-xs rounded-lg" data-claim-approve="' + esc(r.id) + '">批准</button>' +
+            ' <button type="button" class="px-3 py-1.5 bg-rose-100 text-rose-700 text-xs rounded-lg" data-claim-return="' + esc(r.id) + '">退回</button>';
+        }
+        if (r.status === 'approved' && claimsState.isHR && !r.paidDate) {
+          btns = ' <button type="button" class="px-3 py-1.5 bg-indigo-600 text-white text-xs rounded-lg" data-claim-paid="' + esc(r.id) + '">已付款（俾返' + esc(r.claimant) + ' ' + money2(r.total) + '）</button>';
+        }
+        if (r.status === 'approved') {
+          btns += ' <button type="button" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-xs rounded-lg" data-claim-pdf="' + esc(r.id) + '">生成報告 PDF 存 claim 夾</button>';
+        }
+        return '<p class="text-sm mt-2">' + esc(r.month) + '　' + esc(r.claimant) + '　' + money2(r.total) +
+          '　<span class="font-medium">' + esc(statusText) + '</span>' +
+          (r.approvedBy ? '（' + esc(r.approvedBy) + ' ' + esc(String(r.approvedAt || '').slice(0, 10)) + ' 批）' : '') +
+          (r.paidDate ? '　已付款 ' + esc(r.paidDate) : '') + btns + '</p>';
+      }).join('') + '</div>';
+  }
+
+  if (claimsState.isHR) {
+    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold">新增 Claim（影相 OCR，全部欄位可改）</h3>' +
+      '<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 text-sm">' +
+      '<label>Claim人<select id="cl-claimant" class="mt-1 w-full px-2 py-1.5 border rounded-lg">' +
+      CLAIMANTS.map(function (c) { return '<option>' + c + '</option>'; }).join('') + '</select></label>' +
+      '<label>日期<input type="date" id="cl-date" class="mt-1 w-full px-2 py-1.5 border rounded-lg"></label>' +
+      '<label>類別<select id="cl-category" class="mt-1 w-full px-2 py-1.5 border rounded-lg">' +
+      CLAIM_CATEGORIES.map(function (c) { return '<option>' + c + '</option>'; }).join('') + '</select></label>' +
+      '<label>銀碼 $<input type="number" id="cl-amount" step="0.01" min="0" class="mt-1 w-full px-2 py-1.5 border rounded-lg"></label>' +
+      '<label>商戶<input type="text" id="cl-merchant" class="mt-1 w-full px-2 py-1.5 border rounded-lg"></label>' +
+      '<label>用途<input type="text" id="cl-desc" class="mt-1 w-full px-2 py-1.5 border rounded-lg"></label>' +
+      '<label>付款方式<select id="cl-type" class="mt-1 w-full px-2 py-1.5 border rounded-lg">' +
+      '<option value="claim">Claim（墊支）</option><option value="creditcard">信用卡</option><option value="autodebit">自動轉帳</option></select></label>' +
+      '<label>信用卡（邊張卡）<input type="text" id="cl-card" placeholder="信用卡先填" class="mt-1 w-full px-2 py-1.5 border rounded-lg"></label></div>' +
+      '<div class="flex flex-wrap gap-2 mt-3 items-center">' +
+      '<label class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-sm rounded-xl cursor-pointer">影／揀收據相<input type="file" id="cl-receipt" accept="image/*" capture="environment" class="hidden"></label>' +
+      '<button type="button" id="cl-save" class="px-4 py-2 bg-indigo-600 text-white text-sm rounded-xl">儲存記錄</button>' +
+      '<button type="button" id="cl-cleaning" class="px-3 py-2 bg-slate-100 text-sm rounded-xl">加今月清潔費（Biki ' + money2(cleaningFee(month)) + '）</button>' +
+      '<span class="text-xs text-slate-500" id="cl-status"></span></div>' +
+      '<div class="flex flex-wrap gap-2 mt-4 items-center border-t pt-3">' +
+      '<span class="text-sm font-medium">提交報告俾 Edward：</span>' +
+      CLAIMANTS.map(function (c) {
+        return '<button type="button" class="px-3 py-1.5 bg-emerald-100 text-emerald-800 text-xs rounded-lg" data-claim-submit="' + c + '">' + c + ' ' + esc(month) + '</button>';
+      }).join('') + '</div></div>';
+  }
+
+  // 搜尋舊單（建議11）＋記錄表（大額>$2,000標黃 建議7）
+  var q = claimsState.search.toLowerCase();
+  var shown = records.filter(function (r) {
+    if (!q) return r.month === month;
+    return (r.claimant + r.description + r.merchant + r.date + r.amount + r.category).toLowerCase().indexOf(q) !== -1;
+  }).sort(function (a, b) { return String(b.date || '').localeCompare(String(a.date || '')); });
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<div class="flex flex-wrap gap-2 items-center"><h3 class="text-sm font-bold">記錄</h3>' +
+    '<input type="text" id="cl-search" placeholder="搜尋商戶／銀碼／日期／claim人" value="' + esc(claimsState.search) + '" class="px-3 py-1.5 border rounded-lg text-sm">' +
+    '<button type="button" id="cl-audit-export" class="px-3 py-1.5 bg-emerald-600 text-white text-xs rounded-lg">Audit 一鍵包（Excel總表）</button></div>' +
+    '<div class="overflow-x-auto mt-3"><table class="w-full text-left text-xs"><thead><tr class="bg-slate-50 text-slate-600">' +
+    '<th class="py-2 px-2">日期</th><th class="py-2 px-2">Claim人</th><th class="py-2 px-2">類別</th><th class="py-2 px-2">用途</th>' +
+    '<th class="py-2 px-2">商戶</th><th class="py-2 px-2 text-right">銀碼</th><th class="py-2 px-2">狀態</th></tr></thead><tbody>' +
+    shown.map(function (r) {
+      var big = Number(r.amount) > 2000 ? ' bg-amber-100' : '';
+      var flag = (r.flags && r.flags.length) ? '<div class="text-rose-600">' + esc(r.flags.join('；')) + '</div>' : '';
+      return '<tr class="border-b' + big + '"><td class="py-1.5 px-2">' + esc(r.date || '待確認') + '</td>' +
+        '<td class="py-1.5 px-2">' + esc(r.claimant) + '</td><td class="py-1.5 px-2">' + esc(r.category) + '</td>' +
+        '<td class="py-1.5 px-2">' + esc(r.description) + flag + '</td><td class="py-1.5 px-2">' + esc(r.merchant || '') + '</td>' +
+        '<td class="py-1.5 px-2 text-right font-medium">' + money2(r.amount) + '</td>' +
+        '<td class="py-1.5 px-2">' + esc(r.status) + '</td></tr>';
+    }).join('') + '</tbody></table></div>' +
+    ((data.pendingItems || []).length ? '<p class="text-xs text-rose-600 mt-2">待補明細：' +
+      data.pendingItems.map(function (p) { return esc(p.claimant) + ' ' + money2(p.amount) + '（' + esc(p.note) + '）'; }).join('；') + '</p>' : '') +
+    '</div>';
+
+  // 合約／定期／信用卡對數（簡表，HR 維護）
+  html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold">合約付款／定期自動轉帳／信用卡對數</h3>' +
+    '<p class="text-xs text-slate-500 mt-1">合約到期前30日紅燈；定期自動轉帳自動出記錄唔使claim；信用卡月底月結單總額同已入賬逐筆對，差額紅燈。</p>' +
+    (data.contracts || []).map(function (c) {
+      return '<p class="text-sm mt-1">合約：' + esc(c.name) + '（' + esc(c.supplier || '') + '）總額 ' + money2(c.totalAmount) +
+        ' 已俾 ' + money2(c.paidAmount || 0) + ' 尚欠 ' + money2(Number(c.totalAmount) - Number(c.paidAmount || 0)) +
+        ' 下一期 ' + esc(c.nextDueDate || '—') + '</p>';
+    }).join('') +
+    (data.cardStatements || []).map(function (s) {
+      var entered = records.filter(function (r) { return r.type === 'creditcard' && r.month === s.month && r.card === s.card; })
+        .reduce(function (sum, r) { return sum + Number(r.amount); }, 0);
+      var diff = Math.round((Number(s.statementTotal) - entered) * 100) / 100;
+      return '<p class="text-sm mt-1' + (diff !== 0 ? ' text-rose-600 font-medium' : '') + '">信用卡 ' + esc(s.card) + ' ' +
+        esc(s.month) + ' 月結單 ' + money2(s.statementTotal) + ' 已入賬 ' + money2(entered) + ' 差額 ' + money2(diff) + '</p>';
+    }).join('') + '</div>';
+
+  sec.innerHTML = html;
+  bindClaimsEvents(month);
+}
+
+function bindClaimsEvents(month) {
+  var status = function (t) { var el = $('cl-status'); if (el) el.textContent = t; };
+  var receipt = $('cl-receipt');
+  if (receipt) receipt.addEventListener('change', function () {
+    var f = receipt.files && receipt.files[0];
+    if (!f) return;
+    status('讀收據緊…（手寫可能讀唔準，讀完逐格改）');
+    normalizeReceiptImage(f).then(function (dataUrl) {
+      claimsState.receiptDataUrl = dataUrl;
+      var b64 = dataUrl.split(',')[1];
+      return api('claims', { op: 'uploadReceipt', fileName: month + '_' + f.name, mimeType: 'image/jpeg', contentBase64: b64 })
+        .then(function (res) { claimsState.receiptFileId = res.fileId; });
+    }).then(function () {
+      if (!window.Tesseract) { status('收據已上傳，OCR工具未載入，請人手填。'); return null; }
+      return window.Tesseract.recognize(f, 'chi_tra+eng');
+    }).then(function (res) {
+      if (!res) return;
+      var parsed = parseReceiptText(res.data && res.data.text);
+      if (parsed.amount) $('cl-amount').value = parsed.amount;
+      if (parsed.date) $('cl-date').value = parsed.date;
+      if (parsed.merchant) $('cl-merchant').value = parsed.merchant;
+      status('已讀取，請逐格核對修改先儲存。');
+    }).catch(function (e) { status('讀取失敗：' + e.message + '，請人手填。'); });
+  });
+  var save = $('cl-save');
+  if (save) save.addEventListener('click', function () {
+    var rec = {
+      claimant: $('cl-claimant').value, date: $('cl-date').value, category: $('cl-category').value,
+      amount: Number($('cl-amount').value), merchant: $('cl-merchant').value,
+      description: $('cl-desc').value, type: $('cl-type').value, card: $('cl-card').value,
+      receiptFileId: claimsState.receiptFileId, status: '草稿', flags: []
+    };
+    var problems = claimProblems(rec, claimsState.data.records);
+    api('claims', { op: 'saveRecord', record: rec }).then(function () {
+      status(problems.length ? '已儲存，但有問題：' + problems.join('；') : '已儲存。');
+      claimsState.receiptFileId = null; claimsState.receiptDataUrl = null;
+      renderClaims();
+    }).catch(function (e) { status('儲存失敗：' + e.message); });
+  });
+  var cleaning = $('cl-cleaning');
+  if (cleaning) cleaning.addEventListener('click', function () {
+    var sats = cleaningSaturdays(month);
+    api('claims', { op: 'saveRecord', record: {
+      claimant: 'Biki', date: month + '-01', category: '清潔',
+      description: '清潔費(' + month.slice(0, 4) + '年' + Number(month.slice(5, 7)) + '月) Biki固定$7,000＋星期六' +
+        sats.join('、') + ' ×$200', merchant: '', amount: cleaningFee(month),
+      type: 'claim', receiptFileId: 'cleaning-sheet', status: '草稿', flags: []
+    } }).then(renderClaims).catch(function (e) { status('失敗：' + e.message); });
+  });
+  document.querySelectorAll('[data-claim-submit]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      api('claims', { op: 'submitReport', month: month, claimant: b.getAttribute('data-claim-submit') })
+        .then(renderClaims).catch(function (e) { alert(e.message); });
+    });
+  });
+  document.querySelectorAll('[data-claim-approve]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      api('claims', { op: 'approveReport', reportId: b.getAttribute('data-claim-approve') }).then(renderClaims)
+        .catch(function (e) { alert(e.message); });
+    });
+  });
+  document.querySelectorAll('[data-claim-return]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      api('claims', { op: 'returnReport', reportId: b.getAttribute('data-claim-return') }).then(renderClaims)
+        .catch(function (e) { alert(e.message); });
+    });
+  });
+  document.querySelectorAll('[data-claim-paid]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      api('claims', { op: 'markPaid', reportId: b.getAttribute('data-claim-paid'),
+        paidDate: new Date().toISOString().slice(0, 10), paymentMethod: '轉賬' }).then(renderClaims)
+        .catch(function (e) { alert(e.message); });
+    });
+  });
+  document.querySelectorAll('[data-claim-pdf]').forEach(function (b) {
+    b.addEventListener('click', function () { exportClaimReportPdf(b.getAttribute('data-claim-pdf')); });
+  });
+  var search = $('cl-search');
+  if (search) search.addEventListener('change', function () { claimsState.search = search.value; renderClaims(); });
+  var auditBtn = $('cl-audit-export');
+  if (auditBtn) auditBtn.addEventListener('click', exportClaimsAuditExcel);
+}
+
+// 報告 PDF：憑證第一頁＋清潔支薪表＋收據逐頁，存 claim 夾（建議12雙份：雲端＋App記錄）
+function exportClaimReportPdf(reportId) {
+  var data = claimsState.data;
+  var report = (data.reports || []).filter(function (r) { return r.id === reportId; })[0];
+  if (!report || typeof html2canvas === 'undefined' || !window.jspdf) { alert('PDF工具未載入。'); return; }
+  var recs = data.records.filter(function (r) { return (report.recordIds || []).indexOf(r.id) !== -1; });
+  var sats = cleaningSaturdays(report.month);
+  var hasCleaning = recs.some(function (r) { return r.category === '清潔'; });
+  var pages = [];
+  pages.push('<div style="width:21cm;min-height:29.7cm;padding:2cm;background:#fff;color:#111;font-family:sans-serif">' +
+    '<h1 style="font-size:22pt">Think.Math Group Limited</h1><h2>報銷憑證 Claim Report</h2>' +
+    '<p>月份：' + esc(report.month) + '　Claim人：' + esc(report.claimant) + '</p>' +
+    '<table style="width:100%;border-collapse:collapse" border="1" cellspacing="0" cellpadding="6">' +
+    '<tr><th>日期</th><th>類別</th><th>用途</th><th>商戶</th><th>銀碼</th></tr>' +
+    recs.map(function (r) {
+      return '<tr><td>' + esc(r.date) + '</td><td>' + esc(r.category) + '</td><td>' + esc(r.description) +
+        '</td><td>' + esc(r.merchant || '') + '</td><td style="text-align:right">' + money2(r.amount) + '</td></tr>';
+    }).join('') + '<tr><td colspan="4"><strong>總額</strong></td><td style="text-align:right"><strong>' +
+    money2(report.total) + '</strong></td></tr></table>' +
+    '<p>提交：' + esc(report.submittedBy || '') + ' ' + esc(String(report.submittedAt || '').slice(0, 10)) +
+    '　批准：' + esc(report.approvedBy || '') + ' ' + esc(String(report.approvedAt || '').slice(0, 10)) +
+    '（電子批核，唔使簽名）</p></div>');
+  if (hasCleaning) {
+    pages.push('<div style="width:21cm;min-height:29.7cm;padding:2cm;background:#fff;color:#111;font-family:sans-serif">' +
+      '<h1 style="font-size:20pt">Think.Math Group Limited</h1><h2>清潔支薪表（' + esc(report.month) + '）</h2>' +
+      '<table style="width:100%;border-collapse:collapse" border="1" cellspacing="0" cellpadding="6">' +
+      '<tr><th>工作日期</th><th>名稱</th><th>薪金</th></tr>' +
+      '<tr><td>' + esc(report.month) + '-01</td><td>bikiyeung（固定）</td><td>7000</td></tr>' +
+      sats.map(function (d) { return '<tr><td>' + d + '（星期六）</td><td>bikiyeung</td><td>200</td></tr>'; }).join('') +
+      '<tr><td colspan="2"><strong>合共</strong></td><td><strong>' + cleaningFee(report.month) + '</strong></td></tr></table></div>');
+  }
+  var host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-9999px;top:0';
+  document.body.appendChild(host);
+  var pdf = new window.jspdf.jsPDF('p', 'cm', 'a4');
+  var chain = Promise.resolve();
+  pages.forEach(function (pageHtml, i) {
+    chain = chain.then(function () {
+      host.innerHTML = pageHtml;
+      return html2canvas(host.firstChild, { scale: 2, backgroundColor: '#ffffff' }).then(function (canvas) {
+        if (i > 0) pdf.addPage();
+        pdf.addImage(canvas.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, 21, 29.7);
+      });
+    });
+  });
+  chain.then(function () {
+    document.body.removeChild(host);
+    var fileName = report.month + '_' + report.claimant + '_Claim報告.pdf';
+    var blob = pdf.output('blob');
+    var reader = new FileReader();
+    reader.onload = function () {
+      api('claims', { op: 'uploadReportPdf', reportId: report.id, fileName: fileName,
+        contentBase64: String(reader.result).split(',')[1] })
+        .then(function () { alert('報告 PDF 已存入雲端 claim 夾。'); renderClaims(); })
+        .catch(function (e) { alert('上載失敗：' + e.message); });
+    };
+    reader.readAsDataURL(blob);
+  }).catch(function (e) { alert('生成PDF失敗：' + e.message); });
+}
+
+// Audit 一鍵包（建議10）：Excel 總表匯出
+function exportClaimsAuditExcel() {
+  if (typeof XLSX === 'undefined') { alert('Excel工具未載入。'); return; }
+  var data = claimsState.data;
+  var rows = (data.records || []).map(function (r) {
+    return { 日期: r.date || '待確認', 月份: r.month || '', Claim人: r.claimant, 類別: r.category,
+      用途: r.description, 商戶: r.merchant || '', 銀碼: r.amount, 類型: r.type, 狀態: r.status,
+      來源: r.source || '', 備註: (r.flags || []).join('；') };
+  });
+  var wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Claim總表');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data.reports || []), '報告批核記錄');
+  XLSX.writeFile(wb, 'MegaThink_Claim_Audit.xlsx');
+}
+
+
 function init() {
   // 未設定：顯示未設定提示，登入掣保持 disabled。
   if (!CONFIGURED) {
