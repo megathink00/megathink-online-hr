@@ -2410,6 +2410,14 @@ function renderCg() {
       html += '</tbody></table></div>';
     }
     html += '</div>';
+    // 發票／收據上傳（2026-12-09 用戶要求）：CG 同畫班冇糧單，發票喺呢度上傳，
+    // 存 Drive 指定夾，audit 連單交。CG 每月分成後減銀行手續費 $10。
+    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold text-slate-900">上傳發票／收據（' + esc(monthLabel(month)) + '）</h3>' +
+      '<p class="text-xs text-slate-500 mt-1">CG 發票同畫班（Jenny Yeung）發票喺呢度上傳，存入 Drive 指定資料夾，audit 嗰陣連付款記錄一齊交。CG 每月分成後減銀行手續費 $10，實際俾嘅數入年度總表。</p>' +
+      '<div class="flex flex-wrap gap-4 mt-3">' +
+      '<label class="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl cursor-pointer transition">上傳 CG 發票<input type="file" id="cg-invoice-upload" accept=".pdf,.jpg,.jpeg,.png" class="hidden"></label>' +
+      '<label class="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl cursor-pointer transition">上傳畫班發票（Jenny Yeung）<input type="file" id="drawing-invoice-upload" accept=".pdf,.jpg,.jpeg,.png" class="hidden"></label>' +
+      '<span class="text-xs text-slate-500" id="cg-invoice-status"></span></div></div>';
     // CG 學費表（HR 可改）
     var fees = cg.courseFees || [];
     html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold text-slate-900">CG 學費表（HR 可改）</h3>' +
@@ -2427,6 +2435,27 @@ function renderCg() {
       '<button type="button" id="btnSaveCgFees" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">儲存學費表</button>' +
       '<span class="text-xs text-slate-500 self-center" id="cgFeesStatus"></span></div></div>';
     $('cgBody').innerHTML = html;
+    [['cg-invoice-upload', 'CG'], ['drawing-invoice-upload', 'Jenny Yeung']].forEach(function (pair) {
+      var inp = $(pair[0]);
+      if (!inp) return;
+      inp.addEventListener('change', function () {
+        var f = inp.files && inp.files[0];
+        if (!f) return;
+        var st = $('cg-invoice-status');
+        if (st) st.textContent = '上傳緊…';
+        readFileAsBase64(f).then(function (b64) {
+          return api('contracts', {
+            op: 'upload', teacher: pair[1], fileName: month + '_' + f.name,
+            mimeType: f.type || 'application/octet-stream', contentBase64: b64,
+            channel: 'fixed', effectiveDate: null, note: month + ' 發票／收據'
+          });
+        }).then(function () {
+          if (st) st.textContent = pair[1] + ' 發票已上傳去 Drive。';
+        }).catch(function (e) {
+          if (st) st.textContent = '上傳失敗：' + e.message;
+        });
+      });
+    });
     $('btnAddCgFee').addEventListener('click', function () {
       var form = $('cgFeesForm');
       var idx = form.querySelectorAll('[data-cg-fee-name]').length;
