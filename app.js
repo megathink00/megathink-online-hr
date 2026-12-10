@@ -3792,18 +3792,95 @@ function claimProblems(rec, all) {
 // OCR 文字抽商戶/日期/銀碼（中英文、印刷手寫；抽唔準由 HR 改，全部欄位可改）
 function parseReceiptText(text) {
   var t = String(text || '');
-  var amounts = [];
-  var re = /\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})|\d+\.\d{2})/g, mm;
-  while ((mm = re.exec(t))) { var v = Number(mm[1].replace(/,/g, '')); if (v > 0 && v < 1000000) amounts.push(v); }
-  var amount = amounts.length ? Math.max.apply(null, amounts) : null;
-  var date = null;
-  var dm = t.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/) || t.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-  if (dm) {
-    if (dm[1].length === 4) date = dm[1] + '-' + String(dm[2]).padStart(2, '0') + '-' + String(dm[3]).padStart(2, '0');
-    else date = dm[3] + '-' + String(dm[2]).padStart(2, '0') + '-' + String(dm[1]).padStart(2, '0');
-  }
   var lines = t.split(/\n+/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 1; });
-  return { amount: amount, date: date, merchant: lines.length ? lines[0].slice(0, 40) : '' };
+  // 銀碼：優先「總計/Total/應付/合計」嗰行；餘額、找款、現金、八達通號碼、電話一律唔當銀碼
+  var excludeRe = /餘額|Remaining|找款|Change|現金|Cash|八達通號碼|交易號碼|機號|店號|Till|Cashier|電話|Tel/i;
+  var totalRe = /總計|總額|合計|應付|銀碼|金額|Total|Amount Due|Grand Total/i;
+  function lineAmounts(line) {
+    var out = [], re = /\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d+)\b/g, m;
+    while ((m = re.exec(line))) { var v = Number(m[1].replace(/,/g, '')); if (v > 0 && v < 1000000) out.push(v); }
+    return out;
+  }
+  var amount = null;
+  for (var i = 0; i < lines.length && amount === null; i++) {
+    if (totalRe.test(lines[i]) && !excludeRe.test(lines[i])) {
+      var a = lineAmounts(lines[i].replace(/^\D*\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/, ''));
+      if (a.length) amount = a[a.length - 1];
+      else {
+        // 「總計」同銀碼分兩行（常見排版）：睇之後兩行第一個銀碼
+        for (var n = i + 1; n <= i + 2 && n < lines.length && amount === null; n++) {
+          if (excludeRe.test(lines[n])) break;
+          var b = lineAmounts(lines[n]);
+          if (b.length) amount = b[b.length - 1];
+        }
+      }
+    }
+  }
+  if (amount === null) {
+    // 冇總計行：用出現次數最多嘅銀碼（項目價同總計通常重複），唔用最大值（餘額會大過總計）
+    var freq = {};
+    lines.forEach(function (line) {
+      if (excludeRe.test(line)) return;
+      if (/^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/.test(line)) return;
+      // 有 $ 號嘅銀碼權重高啲；「2026年11月」啲年份月份數字唔當銀碼
+      var cleaned = line.replace(/\d{4}\s*年\s*\d{1,2}\s*月(\s*\d{1,2}\s*日)?/g, '');
+      var dollar = cleaned.match(/\$\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d+)/g);
+      if (dollar) {
+        dollar.forEach(function (s) {
+          var v = Number(s.replace(/[$,\s]/g, ''));
+          if (v >= 1) freq[v] = (freq[v] || 0) + 3;
+        });
+        return;
+      }
+      lineAmounts(cleaned).forEach(function (v) { if (v >= 1) freq[v] = (freq[v] || 0) + 1; });
+    });
+    var best = null, bestN = 0;
+    Object.keys(freq).forEach(function (k) { if (freq[k] > bestN) { bestN = freq[k]; best = Number(k); } });
+    amount = best;
+  }
+  var date = null;
+  // 日期：優先「日期/Date」嗰行，跳過到期日/截止日；支援 2026年12月4日
+  function findDate(s) {
+    var m = s.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/) ||
+      s.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/) ||
+      s.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+    if (!m) return null;
+    if (m[1].length === 4) return m[1] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[3]).padStart(2, '0');
+    return m[3] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+  }
+  for (var d = 0; d < lines.length && !date; d++) {
+    if (/日期|Date/i.test(lines[d]) && !/到期|截止|Due/i.test(lines[d])) date = findDate(lines[d]);
+  }
+  for (var d2 = 0; d2 < lines.length && !date; d2++) {
+    if (!/到期|截止|Due/i.test(lines[d2])) date = findDate(lines[d2]);
+  }
+  // 商戶：已知商戶名優先，其次第一行有意義文字（唔要純符號/數字行）
+  var merchant = '';
+  var known = [
+    [/CIRCLE\s*K/i, 'Circle K'], [/7[\s\-]?ELEVEN/i, '7-Eleven'], [/OK便利店|Circle K/i, 'Circle K'],
+    [/惠康|Wellcome/i, '惠康'], [/百佳|PARKnSHOP/i, '百佳'], [/中電|CLP/i, '中電'],
+    [/港鐵|MTR/i, '港鐵'], [/Canon|佳能/i, 'Canon'], [/聖安娜|Saint Honore/i, '聖安娜'],
+    [/東海堂/i, '東海堂'], [/GOGOVAN/i, 'GOGOVAN'], [/Lalamove/i, 'Lalamove'], [/Meta|Facebook/i, 'Meta']
+  ];
+  for (var k = 0; k < known.length; k++) { if (known[k][0].test(t)) { merchant = known[k][1]; break; } }
+  if (!merchant) {
+    for (var j = 0; j < Math.min(lines.length, 5); j++) {
+      if (/[A-Za-z\u4e00-\u9fff]{2,}/.test(lines[j]) && !/店號|機號|Store|Till|Cashier|^\d/.test(lines[j])) { merchant = lines[j].slice(0, 40); break; }
+    }
+  }
+  // 類別＋用途按關鍵字推斷
+  var category = '雜項', purpose = '';
+  if (/(八達通|Octopus).{0,6}(增值|充值|Top.?up)|(增值|充值).{0,6}(八達通|Octopus)/i.test(t)) { category = '交通'; purpose = '八達通增值'; }
+  else if (/的士|Taxi|GOGOVAN|Lalamove|運費|交通/i.test(t)) category = '交通';
+  else if (/中電|電費|水費|煤氣/i.test(t)) category = '水電';
+  else if (/Canon|影印/i.test(t)) category = '影印機';
+  else if (/廣告|Meta|Facebook|小紅書/i.test(t)) category = '廣告';
+  else if (/清潔|漂白水|垃圾袋|地拖/i.test(t)) category = '清潔';
+  else if (/郵費|Postage/i.test(t)) category = '郵費';
+  else if (/餐|飯|餅|蛋糕|乳豬|午餐|Dinner/i.test(t)) category = '餐飲';
+  else if (/枱|櫃|窗簾|白板|傢俬/i.test(t)) category = '傢俬設備';
+  else if (/地政|商業登記|政府/i.test(t)) category = '政府費用';
+  return { amount: amount, date: date, merchant: merchant, category: category, purpose: purpose };
 }
 
 // 收據相方向修正（建議4基本版）：按 EXIF 方向旋正，輸出 JPEG dataURL
@@ -3991,6 +4068,8 @@ function bindClaimsEvents(month) {
       if (parsed.amount) $('cl-amount').value = parsed.amount;
       if (parsed.date) $('cl-date').value = parsed.date;
       if (parsed.merchant) $('cl-merchant').value = parsed.merchant;
+      if (parsed.category) $('cl-category').value = parsed.category;
+      if (parsed.purpose && !$('cl-desc').value) $('cl-desc').value = parsed.purpose;
       status('已讀取，請逐格核對修改先儲存。');
     }).catch(function (e) { status('讀取失敗：' + e.message + '，請人手填。'); });
   });
