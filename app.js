@@ -3299,7 +3299,7 @@ function submitUpload() {
 // ---------------------------------------------------------------------------
 // §16. 出合約（只限 HR）— HR 影身份證上傳或人手入資料、入出糧戶口號碼同戶口名、
 //      揀科目，App 按科目計法自動出合約。範本：Think.Math Group Limited，
-//      Director Leung Charn Pong Edward，3 頁，第 3 節按科目計法。
+//      Director Yeung Lai Nga, Biki，3 頁，第 3 節按科目計法。
 //      唔會做的事：身份證相唔會自動讀出姓名／身份證號碼／銀行戶口／MPF；
 //      呢頁唔會顯示身份證號碼、銀行戶口號碼、MPF。銀行戶口號碼只係用嚟寫入
 //      合約文件本身，輸入嗰陣會遮住，唔會喺畫面其他地方顯示。
@@ -3312,7 +3312,7 @@ var CONTRACT_SUBJECTS = [
 function renderContracts() {
   var v = viewEl(
     '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="file-signature" class="w-5 h-5 text-indigo-600"></i> 出合約</h2>' +
-    '<p class="text-xs sm:text-sm text-slate-500 mt-1">HR 影身份證上傳或人手入資料、入出糧戶口號碼同戶口名、揀科目，App 按科目計法自動出合約。按公司正本格式生成：網上＝Self Employed Contract（英文，3 頁，9 條款）；實體＝中文自僱導師聘書（2 頁）。只替換姓名、日期、科目計法等變數。</p>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">HR 影身份證上傳或人手入資料、入出糧戶口號碼同戶口名、揀科目，App 按科目計法自動出合約。按公司正本格式生成：網上＝Self Employed Contract（英文）；實體＝中文自僱導師聘書。萬用樣本：條款鎖死跟公司參考正本一字不改，只替換姓名、日期、科目同薪酬節；薪酬補充可人手加入。</p>' +
     '<p class="text-xs text-slate-500 mt-1"><strong>唔會做的事：</strong>上傳嘅身份證相唔會自動讀出姓名／身份證號碼／銀行戶口／MPF；呢頁唔會顯示身份證號碼、銀行戶口號碼、MPF。銀行戶口號碼只係用嚟寫入合約文件本身，輸入嗰陣會遮住，唔會喺畫面其他地方顯示。</p>' +
     '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">' +
     '<label class="block text-xs font-semibold text-slate-700">老師姓名 <input id="ct-teacher" type="text" placeholder="例如：陳大文" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
@@ -3326,6 +3326,10 @@ function renderContracts() {
     '</div>' +
     '<h3 class="text-sm font-bold text-slate-900 mt-5">科目及計法（每科揀一種）</h3>' +
     '<div id="ct-subjects" class="space-y-2 mt-2"></div>' +
+    '<h3 class="text-sm font-bold text-slate-900 mt-5">薪酬補充（人手加入，可加多行）</h3>' +
+    '<p class="text-xs text-slate-500 mt-1">例如獎金／特別安排。打乜就喺合約薪酬節加嗰行，唔影響鎖死條款；唔填就唔出。</p>' +
+    '<div id="ct-manuals" class="space-y-2 mt-2"></div>' +
+    '<p class="mt-2"><button type="button" id="ct-add-manual" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition">加一行薪酬補充</button></p>' +
     '<p class="mt-2"><button type="button" id="ct-add-subject" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl transition">加一科</button></p>' +
     '<p class="mt-3"><button type="button" id="ct-generate" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">生成合約（預覽）</button> ' +
     '<span class="text-xs text-slate-500" id="ct-status"></span></p>' +
@@ -3353,6 +3357,17 @@ function renderContracts() {
   }
   subjBox.appendChild(subjectRow());
   $('ct-add-subject').addEventListener('click', function () { subjBox.appendChild(subjectRow()); });
+  var manualBox = $('ct-manuals');
+  function manualRow() {
+    var div = document.createElement('div');
+    div.className = 'manual-row flex flex-wrap items-center gap-2';
+    div.innerHTML = '<input type="text" class="ct-manual flex-1 min-w-40 px-2.5 py-2 border border-slate-300 rounded-lg text-sm" placeholder="薪酬補充（例如：每月獎金港幣 500 元）"> ' +
+      '<button type="button" class="ct-remove-manual text-xs text-rose-600 hover:underline">刪除呢行</button>';
+    div.querySelector('.ct-remove-manual').addEventListener('click', function () { div.remove(); });
+    return div;
+  }
+  manualBox.appendChild(manualRow());
+  $('ct-add-manual').addEventListener('click', function () { manualBox.appendChild(manualRow()); });
   $('ct-generate').addEventListener('click', generateContract);
   // Sanko 固定堂費讀即時值（出合約頁係 HR 專用，getTeachers 一定攞到；攞唔到就用預設 $300）。
   api('getTeachers', {}).then(function (data) {
@@ -3368,9 +3383,11 @@ function renderContracts() {
 
 // 公司正本格式生成（2026-12-15 用戶要求：必須用公司現有合約格式）。
 // 網上正本：Self Employed Contract，THINK. MATH GROUP LIMITED，A4 3 頁，
-// 條款 1 Scope of Work / 2 Terms / 3 Compensation / 4 MPF /
-// 5 Teaching hours Calculation / 6 Termination of Employment /
-// 7 Confidentiality / 8 Miscellaneous / 9 Governing Law，簽署欄 Director + Tutor。
+// 萬用樣本（2026-12-15 用戶拍板）：條款鎖死逐字跟參考 docx
+// Scope of Work / Terms / Compensation / MPF / Teaching hours Calculation /
+// Termination of Employment / Confidentiality / Miscellaneous / Governing Law，
+// 簽署欄 Director: Yeung Lai Nga, Biki + Tutor。只改變數同薪酬節，
+// 薪酬補充人手行加喺薪酬節。
 // 實體正本：中文聘書，A4 2 頁，職位/聘用期/薪酬(按課程而定)/強積金/
 // 聘用的終止/不可競爭/保密/其他規則，簽署欄主管 + 僱員姓名/H.K.I.D。
 // 敏感欄（ID/passport number、H.K.I.D、出糧戶口號碼）只以 print-only
@@ -3418,30 +3435,59 @@ function contractCompensationEn(subjects) {
   });
   return html;
 }
+
+// 合約抬頭（2026-12-15 用戶要求：online 及實體都要抬頭+logo，
+// 預覽/列印/Word/PDF 一致）+ 頁尾公司資料。
+function contractLetterheadHtml(channel) {
+  var company = channel === 'inperson' ? 'THINK.MATH GROUP LIMITED' : 'THINK. MATH GROUP LIMITED';
+  // 用戶 2026-12-15 更正兩個 logo：online 用 Online 橫版、實體用 Education Centre 橫版
+  // （SVG 正本 logo-online.svg／logo-eductr.svg，預覽/PDF/Word 用高清 PNG 版一致清晰）。
+  var logoSrc = channel === 'inperson' ? 'logo-eductr.png' : 'logo-online.png';
+  var logoAlt = channel === 'inperson' ? 'MEGA THINK Education Centre' : 'MEGA THINK ONLINE';
+  var logoCls = 'ct-logo ct-logo-wide';
+  return '<div class="ct-letterhead"><img class="' + logoCls + '" src="' + logoSrc + '" alt="' + logoAlt + '">' +
+    '<div class="ct-head-text"><p class="ct-company">' + company + '</p></div></div>';
+}
+function contractFooterHtml() {
+  // 頁尾跟參考 docx：只有頁碼（online「P.」+頁碼、實體頁碼），
+  // Word 用 footer PAGE 欄位、PDF 下載逐頁蓋頁碼，HTML 本身唔加公司名行。
+  return '';
+}
+function contractPageLabel(channel, pageNo) {
+  return channel === 'inperson' ? String(pageNo) : 'P.' + pageNo;
+}
+function contractManualLinesHtml(d) {
+  return (d.manualLines || []).map(function (line) {
+    return String(line || '').trim();
+  }).filter(Boolean).map(function (line) {
+    return '<p class="ct-manual">' + esc(line) + '</p>';
+  }).join('');
+}
 function buildContractHtml(d) {
   var dt = contractDateEn(d.effective);
-  var idPrint = d.idNo ? '<span class="print-only-inline">' + esc(d.idNo) + '</span>' +
-    '<span class="screen-only">________________</span>' : '________________';
-  var bankPrint = d.bankNo ? '<p class="print-only">Payment account: ' +
-    esc(d.bankName || '') + ' ' + esc(d.bankNo) + '</p>' : '';
+  // 老師資料填入值加底線（2026-12-15 用戶要求，跟參考檔空白底線樣式；
+  // 預覽/PDF 用 CSS .ct-fill，Word 轉 <w:u>，三處一致）
+  var fill = function (v) { return '<span class="ct-fill">' + esc(v) + '</span>'; };
+  var idPrint = d.idNo ? '<span class="ct-fill"><span class="print-only-inline">' + esc(d.idNo) + '</span>' +
+    '<span class="screen-only">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span></span>' : '________________';
+  // 戶口資料唔入合約正文（參考合約冇 Payment account 行）。
   if (d.channel === 'inperson') {
     var p = d.effective ? d.effective.split('-') : null;
-    var dateCn = p ? p[0] + ' 年 ' + Number(p[1]) + ' 月 ' + Number(p[2]) + ' 日' : '____ 年 __ 月 __ 日';
+    var dateCn = p ? fill(p[0]) + ' 年  ' + fill(Number(p[1])) + '  月  ' + fill(Number(p[2])) + '  日' : '_________ 年  ___  月  _____  日';
     var salary = subjectsSalaryCn(d.subjects);
-    return '<div class="contract-doc" id="contract-doc">' +
-      '<p class="ct-company">THINK.MATH GROUP LIMITED</p>' +
-      '<p>致 ' + esc(d.idname || d.teacher) + ' :</p>' +
+    return '<div class="contract-doc" id="contract-doc">' + contractLetterheadHtml('inperson') +
+      '<p>致   ' + fill(d.idname || d.teacher) + '    :</p>' +
       '<p>於 ' + dateCn + '起，我們樂意根據下列條件聘用您為 自僱導師 :</p>' +
-      '<h4>職位</h4><p>職位為 自僱導師。主要職責是自備教材及教導學生。</p>' +
-      '<h4>聘用期</h4><p>聘用日期自 ' + dateCn + '開始。</p>' +
-      '<h4>薪酬(按課程而定)</h4>' + salary + bankPrint +
+      '<h4>職位</h4><p>職位為     ' + fill('自僱導師') + '   。主要職責是自備教材及教導學生。</p>' +
+      '<h4>聘用期</h4><p>聘用日期自   ' + (p ? fill(p[0]) + '   年   ' + fill(Number(p[1])) + '   月   ' + fill(Number(p[2])) + '   日' : '_____   年   ____   月   _____   日') + '開始。</p>' +
+      '<h4>薪酬(按課程而定)</h4>' + salary + contractManualLinesHtml(d) +
       '<h4>強積金</h4><p>根據勞工法例安排。</p>' +
       '<h4>聘用的終止</h4><p>簽署本僱傭合約後，本校及您都可以根據下列情況終止僱傭關係：</p><ol>' +
       '<li>受聘首7天期間︰以7天的書面通知或代通知金;</li>' +
       '<li>受聘首兩個月期間︰以30天的書面通知或代通知金;</li>' +
       '<li>受聘首三個月或以上期間︰以60天的書面通知或代通知金;</li>' +
       '<li>若發現您有任何行為不檢，或任何有損本校利益及形象之行為，本校可以無須通知而立刻終止聘用。</li></ol>' +
-      '<h4>不可競爭</h4><p>在聘用終止之後的24個月內，您絕對不能以任何方式，直接或間接經營或受聘與' +
+      '<h4>不可競爭</h4><p>在聘用終止之後的24個月內，您絕對不能以任何方式，直接或間接經營或受聘與 ' +
       'Mega Think Education Centre或 Think.Math Group Limited相關的教育業務。</p>' +
       '<h4>保密</h4><p>在受聘期間及在聘用終止之後，您均不能向任何第三者透露本校的所有事務運作及任何資料。</p>' +
       '<h4>其他規則</h4><ol>' +
@@ -3451,31 +3497,35 @@ function buildContractHtml(d) {
       '<li>必須準時上課及下課後匯報學生上課報告。</li></ol>' +
       '<p>如願意接受本聘書所列出的各項聘用條件，請將已簽署的聘書正本交回本校。' +
       '我們深信您的資歷，定必可以發揮所長，開拓您在教育的事業。</p>' +
-      '<div class="ct-sign"><div>Mega Think Education Centre<br>Think.Math Group Limited' +
-      '<p class="ct-sigline">主管︰_ Leung Charn Pong Edward____</p>' +
+      '<div class="ct-sign"><div class="ct-sign-cell">' +
+      '<p class="ct-sign-party">Mega Think  Education Centre<br>Think.Math Group Limited</p>' +
+      '<div class="ct-sigspace"></div>' +
+      '<p class="ct-sigline">主管︰_' + fill('Yeung Lai Nga ,Biki') + '____</p>' +
       '<p>日期︰___________________________</p></div>' +
-      '<div>僱員姓名︰ ' + esc(d.idname || d.teacher) +
-      '<p class="ct-sigline">H.K.I.D︰ ' + idPrint + '</p>' +
-      '<p>日期︰ ___________________________</p></div></div></div>';
+      '<div class="ct-sign-cell">' +
+      '<p class="ct-sign-party">僱員姓名︰    ' + fill(d.idname || d.teacher) + '     </p>' +
+      '<div class="ct-sigspace"></div>' +
+      '<p class="ct-sigline">H.K.I.D︰       ' + idPrint + '         </p>' +
+      '<p>日期︰ ___________________________</p></div></div>' + contractFooterHtml() + '</div>';
   }
   var subjEn = d.subjects.map(function (s) {
     return CONTRACT_SUBJECT_EN[s.subject] || s.subject;
   }).join(', ');
-  return '<div class="contract-doc" id="contract-doc">' +
-    '<p class="ct-company">THINK. MATH GROUP LIMITED</p>' +
+  return '<div class="contract-doc" id="contract-doc">' + contractLetterheadHtml('online') +
     '<h3>Self Employed Contract</h3>' +
-    '<p><strong>THIS CONTRACT</strong> is made this _' + dt.day + '_ day of _' + dt.monthYear +
+    '<p>**THIS CONTRACT* is made this ' + (d.effective ? fill(dt.day) : dt.day) +
+    ' day of ' + (d.effective ? fill(dt.monthYear) : dt.monthYear) +
     ', by and between Think.Math Group Limited (hereinafter "School"), and ID name ' +
-    esc(d.idname || d.teacher) + ' , Country ' + esc(d.country || 'HONG KONG') +
-    ' ID/passport number ' + idPrint + ' (hereinafter "Tutor").</p>' +
-    '<p>With effect from ' + dt.dmy + ' , we are pleased to engage you as Self-Employed ' +
-    'Primary and Secondary Tutor under the following criteria:</p>' +
+    fill(d.idname || d.teacher) + '  , Country ' + fill(d.country || 'HONG KONG') +
+    '  ID/passport number ' + idPrint + '  (hereinafter "Tutor").</p>' +
+    '<p>With effect from ' + (d.effective ? fill(dt.dmy) : dt.dmy) + ' , we are pleased to engage you as Self-Employed ' +
+    '_____________ Tutor under the following criteria:</p>' +
     '<h4>1. Scope of Work</h4>' +
     '<p>a. The Tutor agrees to provide tutoring services to the School in the following ' +
-    'subject(s): Regular ' + esc(subjEn) + '. The Tutor will act as an agent of the School, ' +
+    'subject(s): ' + fill(subjEn) + '    . The Tutor will act as an agent of the School, ' +
     'delivering educational services to students as directed by the School. The main ' +
     'responsibilities include teaching, preparing teaching materials, managing teaching ' +
-    'timeslots, reporting teaching progress to parents, responding to parents\' inquiries, ' +
+    'timeslots , reporting teaching progress to parents, responding to parents\' inquiries, ' +
     'and managing student attendance through the school-designated channel(s).</p>' +
     '<p>b. The Tutor shall be responsible for preparing the teaching materials and examination ' +
     'papers for the subjects taught, and ensuring the quality of instruction. The Tutor shall be ' +
@@ -3483,26 +3533,25 @@ function buildContractHtml(d) {
     'slot is booked by a student, the Tutor shall assume responsibility for that appointment and ' +
     'shall not be entitled to excuse any failure to fulfill it on the grounds of not having updated ' +
     'their schedule.</p>' +
-    '<h4>2. Terms</h4><p>The Contract shall commence on ' + dt.dmy +
+    '<h4>2. Terms</h4><p>The Contract shall commence on ' + (d.effective ? fill(dt.dmy) : dt.dmy) +
     ' unless earlier terminated as provided herein.</p>' +
-    '<h4>3. Compensation</h4><ul><li>Compensation<br>' +
-    'The School agrees to compensate the Tutor based on the actual revenue received of each class.' +
-    contractCompensationEn(d.subjects) +
-    '<p>Calculation Method:</p>' +
+    '<h4>3. Compensation</h4><p>\u25cf Compensation</p>' +
+    '<p>The School agrees to compensate the Tutor based on the actual revenue received of each class.  </p>' +
+    contractCompensationEn(d.subjects) + contractManualLinesHtml(d) +
+    '<p>\u25cf Calculation Method:</p>' +
     '<p>Actual tuition fees refer to the amount after deducting credit card processing fees ' +
     '(actual received amount x 3.4% + $2.35/transaction) (which can be adjusted based on ' +
     'data provided by the credit card company). Actual charges are calculated based on the ' +
     'attendance rate of the students being taught by the Tutor. The Tutor should verify the ' +
     'attendance of students before and after classes, and in case of any disputes regarding ' +
     'student attendance, the Tutor should report accordingly.</p>' +
-    '<p>Commission payments will be disbursed on the seventh day of the subsequent month.</p>' +
-    bankPrint + '</li></ul>' +
+    '<p>\u25cf Commission payments will be disbursed on the seventh day of the subsequent month.</p>' +
     '<h4>4. MPF</h4><p>Self-Employed Person under the MPF System is required to make mandatory ' +
     'contributions equal to 5% of their relevant income to an MPF scheme at regular intervals. ' +
     'Contributions are subject to the minimum and maximum relevant income levels. The Tutor ' +
     'should contribute in accordance with the Laws of Hong Kong.</p>' +
     '<h4>5. Teaching hours Calculation</h4>' +
-    '<p>a. The Teaching hours will be calculated as per student attendance by the ' +
+    '<p>a.  The Teaching hours will be calculated as per student attendance by the ' +
     'School-designated channel(s).</p>' +
     '<p>b. The tutor should check the student\'s attendance before and after the lesson.</p>' +
     '<p>c. The tutor should report any disputes regarding student attendance records.</p>' +
@@ -3530,31 +3579,415 @@ function buildContractHtml(d) {
     'with the laws of Hong Kong.</p>' +
     '<p>Please return the signed contract to the School if you accept all the terms herein. We are ' +
     'confident that your qualifications will enable you to advance your career in the education industry</p>' +
-    '<div class="ct-sign"><div>Mega Think Math Education Centre<br>Think.Math Group Limited' +
-    '<p class="ct-sigline">Signature</p><p>Director: Leung Charn Pong Edward</p>' +
+    '<div class="ct-sign"><div class="ct-sign-cell">' +
+    '<p class="ct-sign-party">Mega Think Education Centre<br>Think.Math Group Limited</p>' +
+    '<div class="ct-sigspace"></div><p class="ct-siglabel">Signature</p>' +
+    '<p class="ct-sigline">Director:  ' + fill('Yeung Lai Nga, Biki') + '</p>' +
     '<p>Date: ___________________________</p></div>' +
-    '<div>The Tutor<p class="ct-sigline">Signature</p>' +
-    '<p>The Tutor Name: ' + esc(d.idname || d.teacher) + '</p>' +
-    '<p>Date: ___________________________</p></div></div></div>';
+    '<div class="ct-sign-cell"><p class="ct-sign-party">The Tutor</p>' +
+    '<div class="ct-sigspace"></div><p class="ct-siglabel">Signature</p>' +
+    '<p class="ct-sigline">The Tutor Name: ' + fill(d.idname || d.teacher) + '</p>' +
+    '<p>Date: ___________________________</p></div></div>' + contractFooterHtml() + '</div>';
 }
 function subjectsSalaryCn(subjects) {
-  var lines = subjects.map(function (s) {
+  // 次序跟參考：時薪句先、分成句後（多科都係咁排）
+  var ordered = subjects.slice().sort(function (a, b) {
+    return (a.method === 'hourly' ? 0 : 1) - (b.method === 'hourly' ? 0 : 1);
+  });
+  var lines = ordered.map(function (s) {
     var m = { progressive: '按每月出席累進分成（15堂或以下公司/老師 50/50、16–35堂 45/55、36堂或以上 40/60）',
-      fixed60: '由老師準備教材，按堂數課算，該課堂實際收取學費 60 %',
-      fixed70: '由老師準備教材，按堂數課算，該課堂實際收取學費 70 %',
-      hourly: '教材由我司提供基本時薪港幣 ' + (s.note || '100') + ' 元(不包括任何休息日及午飯時段)',
+      fixed60: ' 由老師準備教材，按堂數課算，該課堂實際收取學費  60 %。',
+      fixed70: ' 由老師準備教材，按堂數課算，該課堂實際收取學費  70 %。',
+      hourly: ' 教材由我司提供基本時薪港幣   ' + (s.note || '100') + '   元(不包括任何休息日及午飯時段)',
       fixedamount: '固定每堂港幣 ' + (s.note || '____') + ' 元' }[s.method] || s.method;
     return '<li>' + esc(s.subject) + '：' + esc(m) + '</li>';
   });
   return '<ol>' + lines.join('') + '</ol>';
 }
+// ---- 合約下載 Word (.docx) / PDF（2026-12-15 用戶要求）----
+// Word 係真 OOXML（手寫 zip store + document.xml，唔係假 .doc HTML），
+// 內容由同一份 buildContractHtml 抽出，連抬頭 logo、條款、分成表、
+// 簽署欄；敏感號碼（ID/戶口）入文件本身，畫面預覽仍然遮住
+// （screen-only 底線唔入檔，print-only 號碼入檔）。
+function contractXmlEsc(t) {
+  return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function contractDecodeEntities(t) {
+  return String(t).replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+}
+// 將合約 HTML 抽成段落清單（純函數，瀏覽器/測試共用，唔靠 DOMParser）
+function contractHtmlToBlocks(html) {
+  var blocks = [], stack = [], skip = 0;
+  var tokens = String(html).match(/<[^>]+>|[^<]+/g) || [];
+  function nearestBlock() {
+    for (var i = stack.length - 1; i >= 0; i--) if (stack[i].block) return stack[i];
+    return null;
+  }
+  function flush(ctx) {
+    if (ctx.block && ctx.block.text.replace(/\s+/g, ' ').trim()) {
+      ctx.block.text = ctx.block.text.replace(/\n\s*\n+/g, '\n').replace(/^\s+/, '').replace(/\n+$/, '');
+      blocks.push(ctx.block);
+    }
+    if (ctx.block) ctx.block = { type: ctx.block.type, text: '' };
+  }
+  tokens.forEach(function (tok) {
+    if (tok.charAt(0) !== '<') {
+      if (skip) return;
+      var text = contractDecodeEntities(tok).replace(/[\uE000\uE001]/g, '');
+      // .ct-fill 底線段用標記包住，contractParaXml 轉 Word <w:u>
+      var underlined = false;
+      for (var ui = 0; ui < stack.length; ui++) if (stack[ui].underline) underlined = true;
+      if (underlined && text) text = '\uE000' + text + '\uE001';
+      for (var i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].cell) { stack[i].cellLine += text; return; }
+        if (stack[i].block) { stack[i].block.text += text; return; }
+      }
+      return;
+    }
+    var m = tok.match(/^<\s*(\/?)\s*([a-zA-Z0-9]+)([^>]*)>/);
+    if (!m) return;
+    var closing = !!m[1], tag = m[2].toLowerCase(), attrs = m[3] || '';
+    var cls = (attrs.match(/class="([^"]*)"/) || [])[1] || '';
+    if (skip) {
+      if (!closing && tag !== 'br' && tag !== 'img') skip++;
+      if (closing) skip--;
+      return;
+    }
+    if (!closing && cls.indexOf('screen-only') !== -1) { skip = 1; return; }
+    if (tag === 'br') {
+      for (var j = stack.length - 1; j >= 0; j--) {
+        if (stack[j].cell) { stack[j].cell.push(stack[j].cellLine.trim()); stack[j].cellLine = ''; return; }
+        if (stack[j].block) { stack[j].block.text += '\n'; return; }
+      }
+      return;
+    }
+    if (tag === 'img') {
+      if (cls.indexOf('ct-logo') !== -1) blocks.push({ type: 'logo', text: '' });
+      return;
+    }
+    if (!closing) {
+      var parent = nearestBlock();
+      if (parent && (tag === 'p' || tag === 'h3' || tag === 'h4' || tag === 'li')) flush(parent);
+      var ctx = { tag: tag };
+      if (cls.indexOf('ct-fill') !== -1 || tag === 'u') ctx.underline = true;
+      var inCell = stack.some(function (c) { return !!c.cell; });
+      if (inCell && tag === 'div' && cls.indexOf('ct-sigspace') !== -1) {
+        // 簽名空白位入 Word：記低標記，生成時出 2.8cm 空白加簽名線
+        for (var q3 = stack.length - 1; q3 >= 0; q3--) {
+          if (stack[q3].cell) {
+            if (stack[q3].cellLine.trim()) stack[q3].cell.push(stack[q3].cellLine.trim());
+            stack[q3].cellLine = '';
+            stack[q3].cell.push('__SIGSPACE__');
+            break;
+          }
+        }
+      } else if (inCell && ['span', 'strong', 'em', 'b', 'i', 'u', 'a'].indexOf(tag) !== -1) {
+        // 簽署欄內 inline 標籤（例如 H.K.I.D 號碼 span）唔拆行
+      } else if (inCell && tag !== 'div') {
+        ctx.cellPara = true;
+        for (var q2 = stack.length - 1; q2 >= 0; q2--) {
+          if (stack[q2].cell) {
+            if (stack[q2].cellLine.trim()) stack[q2].cell.push(stack[q2].cellLine.trim());
+            stack[q2].cellLine = ''; break;
+          }
+        }
+      }
+      else if (tag === 'div' && /(^|\s)ct-sign(\s|$)/.test(cls)) ctx.sign = { cells: [] };
+      else if (tag === 'div' && stack.length && stack[stack.length - 1].sign) {
+        ctx.cell = []; ctx.cellLine = '';
+        stack[stack.length - 1].sign.cells.push(ctx.cell);
+      } else if (tag === 'ol') ctx.counter = 0;
+      else if (tag === 'h3') ctx.block = { type: 'title', text: '' };
+      else if (tag === 'h4') ctx.block = { type: 'heading', text: '' };
+      else if (tag === 'li') {
+        var list = null;
+        for (var k = stack.length - 1; k >= 0; k--) {
+          if (stack[k].tag === 'ol' || stack[k].tag === 'ul') { list = stack[k]; break; }
+        }
+        var prefix = '\u2022 ';
+        if (list && list.tag === 'ol') { list.counter++; prefix = list.counter + '. '; }
+        ctx.block = { type: 'li', text: prefix };
+      } else if (tag === 'p') {
+        var type = 'p';
+        if (cls.indexOf('ct-company') !== -1) type = 'company';
+        else if (cls.indexOf('ct-centre') !== -1) type = 'centre';
+        else if (cls.indexOf('ct-footer') !== -1) type = 'footer';
+        else if (cls.indexOf('ct-subj') !== -1) type = 'subj';
+        ctx.block = { type: type, text: '' };
+      }
+      stack.push(ctx);
+    } else {
+      for (var n = stack.length - 1; n >= 0; n--) {
+        if (stack[n].tag === tag) {
+          var done = stack.splice(n);
+          done.forEach(function (c) {
+            if (c.cellPara) {
+              for (var q = stack.length - 1; q >= 0; q--) {
+                if (stack[q].cell) {
+                  if (stack[q].cellLine.trim()) stack[q].cell.push(stack[q].cellLine.trim());
+                  stack[q].cellLine = ''; break;
+                }
+              }
+            }
+            if (c.cell) { if (c.cellLine.trim()) c.cell.push(c.cellLine.trim()); }
+            if (c.block) flush(c);
+            if (c.sign) blocks.push({ type: 'sign', cells: c.sign.cells, text: '' });
+          });
+          break;
+        }
+      }
+    }
+  });
+  return blocks;
+}
+function contractParaXml(text, opts) {
+  opts = opts || {};
+  var jc = opts.jc || 'both';
+  var under = false;
+  var runs = String(text).split(/(\uE000|\uE001|\n)/).map(function (part) {
+    if (part === '\uE000') { under = true; return ''; }
+    if (part === '\uE001') { under = false; return ''; }
+    if (part === '\n') return '<w:r><w:br/></w:r>';
+    if (!part) return '';
+    return '<w:r><w:rPr>' +
+      '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="PMingLiU"/>' +
+      (opts.bold ? '<w:b/>' : '') + (under ? '<w:u w:val="single"/>' : '') +
+      '<w:sz w:val="' + (opts.sz || 24) + '"/></w:rPr>' +
+      '<w:t xml:space="preserve">' + contractXmlEsc(part) + '</w:t></w:r>';
+  }).join('');
+  return '<w:p><w:pPr><w:jc w:val="' + jc + '"/>' +
+    (opts.keepNext ? '<w:keepNext/>' : '') +
+    (opts.borderBottom ? '<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="1" w:color="111111"/></w:pBdr>' : '') +
+    '<w:spacing w:before="' + (opts.before || 0) + '" w:after="' +
+    (opts.after == null ? 100 : opts.after) + '" w:line="360" w:lineRule="auto"/>' +
+    (opts.indent ? '<w:ind w:left="360" w:hanging="180"/>' : '') +
+    '</w:pPr>' + runs + '</w:p>';
+}
+function contractBlocksToDocumentXml(blocks, hasLogo, channel) {
+  // logo 尺寸跟渠道比例：online／實體都係橫版 5cm 闊，唔拉變形
+  var logoCx = 1800000;
+  var logoCy = channel === 'inperson' ? 439589 : 438046;
+  var body = blocks.map(function (b) {
+    if (b.type === 'logo') {
+      if (!hasLogo) return '';
+      return '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="60"/></w:pPr><w:r><w:drawing>' +
+        '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">' +
+        '<wp:extent cx="' + logoCx + '" cy="' + logoCy + '"/><wp:docPr id="1" name="logo"/>' +
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:nvPicPr><pic:cNvPr id="0" name="logo.png"/><pic:cNvPicPr/></pic:nvPicPr>' +
+        '<pic:blipFill><a:blip r:embed="rId1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>' +
+        '<a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
+        '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + logoCx + '" cy="' + logoCy + '"/></a:xfrm>' +
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>' +
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    }
+    if (b.type === 'company') return contractParaXml(b.text, { jc: 'center', bold: true, sz: 25, after: 0 });
+    if (b.type === 'centre') return contractParaXml(b.text, { jc: 'center', after: 240 });
+    if (b.type === 'title') return contractParaXml(b.text, { jc: 'center', bold: true, sz: 32, after: 240 });
+    if (b.type === 'heading') return contractParaXml(b.text, { jc: 'left', bold: true, sz: 25, keepNext: true, before: 200, after: 60 });
+    if (b.type === 'subj') return contractParaXml(b.text, { jc: 'left', bold: true, sz: 25, keepNext: true, before: 140, after: 60 });
+    if (b.type === 'li') return contractParaXml(b.text, { jc: 'left', indent: true, after: 40 });
+    if (b.type === 'footer') return contractParaXml(b.text, { jc: 'center', sz: 18, after: 0 });
+    if (b.type === 'sign') {
+      // 雙欄簽名線對齊：party 行數少嗰邊補空行
+      var sigIdx = b.cells.map(function (lines) { return lines.indexOf('__SIGSPACE__'); });
+      var sigMax = Math.max.apply(null, sigIdx.concat([0]));
+      var cells = b.cells.map(function (lines, ci) {
+        var pad = sigIdx[ci] >= 0 ? sigMax - sigIdx[ci] : 0;
+        var padded = lines.slice();
+        for (var pi = 0; pi < pad; pi++) padded.splice(sigIdx[ci], 0, '');
+        lines = padded;
+        return '<w:tc><w:tcPr><w:tcW w:w="4625" w:type="dxa"/>' +
+          '<w:tcMar>' + (ci === 0
+            ? '<w:right w:w="500" w:type="dxa"/>'
+            : '<w:left w:w="500" w:type="dxa"/>') + '</w:tcMar></w:tcPr>' +
+          lines.map(function (line) {
+            if (line === '__SIGSPACE__') {
+              // 簽名線之上留約 2.8cm 空白（1500 twips + 空行本身）
+              return contractParaXml('', { jc: 'left', sz: 2, before: 1500, after: 100, borderBottom: true });
+            }
+            return contractParaXml(line, { jc: 'left', after: 80 });
+          }).join('') + '</w:tc>';
+      }).join('');
+      return '<w:p><w:pPr><w:spacing w:before="300" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:p>' +
+        '<w:tbl><w:tblPr><w:tblW w:w="9250" w:type="dxa"/>' +
+        '<w:tblLayout w:type="fixed"/></w:tblPr>' +
+        '<w:tblGrid><w:gridCol w:w="4625"/><w:gridCol w:w="4625"/></w:tblGrid>' +
+        '<w:tr><w:trPr><w:cantSplit/></w:trPr>' + cells + '</w:tr></w:tbl>';
+    }
+    return contractParaXml(b.text, {});
+  }).join('');
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    body +
+    '<w:sectPr><w:footerReference w:type="default" r:id="rId2" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>' +
+    '<w:pgSz w:w="11906" w:h="16838"/>' +
+    '<w:pgMar w:top="907" w:right="1077" w:bottom="907" w:left="1077" w:header="720" w:footer="720"/>' +
+    '</w:sectPr></w:body></w:document>';
+}
+var CONTRACT_CRC_TABLE = null;
+function contractCrc32(bytes) {
+  if (!CONTRACT_CRC_TABLE) {
+    CONTRACT_CRC_TABLE = [];
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      CONTRACT_CRC_TABLE[n] = c >>> 0;
+    }
+  }
+  var crc = 0xFFFFFFFF;
+  for (var i = 0; i < bytes.length; i++) {
+    crc = CONTRACT_CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+// 最小 zip（store 無壓縮）— docx 本身就係 zip，Word/LibreOffice 都開到
+function contractZipStore(files) {
+  var enc = new TextEncoder(), chunks = [], central = [], offset = 0;
+  function u16(v) { return [v & 255, (v >>> 8) & 255]; }
+  function u32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
+  files.forEach(function (f) {
+    var name = enc.encode(f.name), data = f.data, crc = contractCrc32(data);
+    var local = new Uint8Array([].concat(u32(0x04034b50), u16(20), u16(0x0800), u16(0),
+      u16(0), u16(0x21), u32(crc), u32(data.length), u32(data.length),
+      u16(name.length), u16(0)));
+    chunks.push(local, name, data);
+    central.push(new Uint8Array([].concat(u32(0x02014b50), u16(20), u16(20), u16(0x0800),
+      u16(0), u16(0), u16(0x21), u32(crc), u32(data.length), u32(data.length),
+      u16(name.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(offset))), name);
+    offset += local.length + name.length + data.length;
+  });
+  var centralSize = central.reduce(function (s, c) { return s + c.length; }, 0);
+  var end = new Uint8Array([].concat(u32(0x06054b50), u16(0), u16(0),
+    u16(files.length), u16(files.length), u32(centralSize), u32(offset), u16(0)));
+  var out = new Uint8Array(offset + centralSize + end.length), pos = 0;
+  chunks.concat(central, [end]).forEach(function (c) { out.set(c, pos); pos += c.length; });
+  return out;
+}
+function buildContractDocxBytes(html, logoBytes, channel) {
+  var enc = new TextEncoder();
+  var blocks = contractHtmlToBlocks(html);
+  var files = [
+    { name: '[Content_Types].xml', data: enc.encode(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      (logoBytes ? '<Default Extension="png" ContentType="image/png"/>' : '') +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' +
+      '</Types>') },
+    { name: '_rels/.rels', data: enc.encode(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>') },
+    { name: 'word/document.xml',
+      data: enc.encode(contractBlocksToDocumentXml(blocks, !!logoBytes, channel)) }
+  ];
+  // 頁尾頁碼跟參考：online「P.」+PAGE 欄位、實體只有 PAGE 欄位
+  var footerPrefix = channel === 'inperson' ? '' : 'P.';
+  files.push({ name: 'word/footer1.xml', data: enc.encode(
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>' +
+    (footerPrefix ? '<w:r><w:t>' + footerPrefix + '</w:t></w:r>' : '') +
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+    '<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>' +
+    '</w:p></w:ftr>') });
+  files.push({ name: 'word/_rels/document.xml.rels', data: enc.encode(
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    (logoBytes ? '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>' : '') +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' +
+    '</Relationships>') });
+  if (logoBytes) files.push({ name: 'word/media/logo.png', data: logoBytes });
+  return contractZipStore(files);
+}
+function contractFileBase(d) {
+  var name = String(d.idname || d.teacher || 'teacher').replace(/[\\/:*?"<>|]/g, '').trim() || 'teacher';
+  return 'contract_' + name.replace(/\s+/g, '_') + '_' + d.channel;
+}
+function downloadContractWord(d) {
+  var st = $('ct-status');
+  if (st) st.textContent = '生成 Word 檔緊…';
+  fetch(d.channel === 'inperson' ? 'logo-eductr.png' : 'logo-online.png')
+    .then(function (r) { return r.ok ? r.arrayBuffer() : null; })
+    .catch(function () { return null; })
+    .then(function (buf) {
+      var bytes = buildContractDocxBytes(buildContractHtml(d),
+        buf ? new Uint8Array(buf) : null, d.channel);
+      downloadBlob(contractFileBase(d) + '.docx', new Blob([bytes], {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+      if (st) st.textContent = 'Word 檔已下載（連抬頭 logo，敏感號碼已入文件）。';
+    }).catch(function (e) {
+      if (st) st.textContent = 'Word 生成失敗：' + e.message;
+    });
+}
+// PDF 直接下載：離屏 A4 闊渲染（print-only 號碼顯示），分頁切喺空白行，
+// 唔切斷條款/簽署位。
+function downloadContractPdf(d) {
+  var st = $('ct-status');
+  if (typeof html2canvas === 'undefined' || !window.jspdf) {
+    if (st) st.textContent = 'PDF 工具載入唔到，請重新整理頁面再試。';
+    return;
+  }
+  if (st) st.textContent = '生成 PDF 檔緊…';
+  var wrap = document.createElement('div');
+  wrap.className = 'ct-exporting';
+  wrap.style.cssText = 'position:fixed;left:-10000px;top:0;width:21cm;background:#fff;';
+  wrap.innerHTML = buildContractHtml(d);
+  document.body.appendChild(wrap);
+  var node = wrap.querySelector('.contract-doc');
+  html2canvas(node, { scale: 2, useCORS: true, backgroundColor: '#ffffff' })
+    .then(function (canvas) {
+      var pdf = new window.jspdf.jsPDF('p', 'mm', 'a4');
+      var pageHpx = canvas.width * 297 / 210, y = 0, first = true, pageNo = 0;
+      var ctx = canvas.getContext('2d');
+      while (y < canvas.height) {
+        var cut = Math.min(y + pageHpx, canvas.height);
+        if (cut < canvas.height) {
+          // 向上搵空白行做切點，避免切斷文字/簽署位
+          var limit = Math.max(y + pageHpx * 0.8, cut - pageHpx * 0.15);
+          for (var row = Math.floor(cut); row > limit; row--) {
+            var px = ctx.getImageData(0, row, canvas.width, 1).data, dark = 0;
+            for (var x = 0; x < px.length; x += 16) if (px[x] < 200) dark++;
+            if (dark === 0) { cut = row; break; }
+          }
+        }
+        var slice = document.createElement('canvas');
+        slice.width = canvas.width; slice.height = Math.max(1, Math.round(cut - y));
+        slice.getContext('2d').drawImage(canvas, 0, y, canvas.width, slice.height,
+          0, 0, canvas.width, slice.height);
+        if (!first) pdf.addPage();
+        first = false;
+        pdf.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, 210,
+          210 * slice.height / canvas.width);
+        pageNo++;
+        pdf.setFontSize(9);
+        pdf.text(contractPageLabel(d.channel, pageNo), 105, 292, { align: 'center' });
+        y = cut;
+      }
+      pdf.save(contractFileBase(d) + '.pdf');
+      if (st) st.textContent = 'PDF 檔已下載（連抬頭 logo，敏感號碼已入文件）。';
+    }).catch(function (e) {
+      if (st) st.textContent = 'PDF 生成失敗：' + e.message;
+    }).then(function () { wrap.remove(); });
+}
+
 function generateContract() {
   var d = {
     teacher: $('ct-teacher').value.trim(), idname: $('ct-idname').value.trim(),
     country: $('ct-country').value.trim(), idNo: $('ct-idno').value.trim(),
     effective: $('ct-effective').value, channel: $('ct-channel').value,
     bankName: $('ct-bankname').value.trim(), bankNo: $('ct-bankno').value,
-    subjects: []
+    subjects: [], manualLines: []
   };
   var st = $('ct-status');
   if (!d.teacher && !d.idname) { if (st) st.textContent = '請填老師姓名。'; return; }
@@ -3563,14 +3996,21 @@ function generateContract() {
       method: row.querySelector('.ct-method').value,
       note: row.querySelector('.ct-note').value.trim() });
   });
+  document.querySelectorAll('.ct-manual').forEach(function (input) {
+    if (input.value.trim()) d.manualLines.push(input.value.trim());
+  });
   if (!d.subjects.length) { if (st) st.textContent = '請加最少一科。'; return; }
   var preview = $('ct-preview');
   preview.innerHTML = buildContractHtml(d) +
-    '<p class="text-xs text-slate-500">預覽即列印樣（敏感號碼畫面只見底線，列印先出）。請 HR 核對後先列印／存 PDF。</p>' +
-    '<div class="flex flex-wrap gap-2 mt-3"><button type="button" id="ct-print" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">列印／存 PDF</button> ' +
+    '<p class="text-xs text-slate-500">預覽即列印樣（敏感號碼畫面只見底線，列印先出）。請 HR 核對後下載 Word／PDF 或列印。</p>' +
+    '<div class="flex flex-wrap gap-2 mt-3"><button type="button" id="ct-word" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">下載 Word (.docx)</button> ' +
+    '<button type="button" id="ct-pdf" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">下載 PDF</button> ' +
+    '<button type="button" id="ct-print" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">列印</button> ' +
     '<button type="button" id="ct-upload" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">上傳呢份合約做正本</button> ' +
     '<span class="text-xs text-slate-500 self-center" id="ct-upload-status"></span></div>';
   if (st) st.textContent = '已按公司正本格式生成預覽，請核對。';
+  $('ct-word').addEventListener('click', function () { downloadContractWord(d); });
+  $('ct-pdf').addEventListener('click', function () { downloadContractPdf(d); });
   $('ct-print').addEventListener('click', function () {
     var pa = $('print-area');
     pa.innerHTML = $('contract-doc').outerHTML;
@@ -3583,7 +4023,7 @@ function generateContract() {
   });
   $('ct-upload').addEventListener('click', function () {
     var ust = $('ct-upload-status');
-    if (ust) ust.textContent = '請先撳「列印／存 PDF」將合約存做 PDF，然後去「全部老師資料」撳入嗰位老師，喺「合約檔案（正本）」上傳嗰個 PDF。';
+    if (ust) ust.textContent = '請先撳「下載 PDF」將合約存做 PDF，然後去「全部老師資料」撳入嗰位老師，喺「合約檔案（正本）」上傳嗰個 PDF。';
     switchTab('tutors');
   });
 }

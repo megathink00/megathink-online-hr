@@ -86,21 +86,40 @@ body {
 }
 .payslip-watermark img { display: block; width: 12cm; height: 12cm; object-fit: contain; opacity: 0.4; }
 .payslip-content { position: relative; z-index: 1; }
-/* 合約跟公司正本：A4、Times 12pt、條款編號、雙欄簽署 */
+/* 合約跟公司正本：A4、正文 12pt、行距鬆動、雙欄簽署留足空間 */
 .contract-doc {
   background: #fff; border: 1px solid #e2e8f0;
-  padding: 1.8cm 2cm; margin: 12px 0; width: 21cm; max-width: 100%;
+  padding: 1.6cm 1.9cm; margin: 12px auto; width: min(21cm, 100%);
   font-family: "Times New Roman", "PMingLiU", serif;
-  font-size: 12pt; line-height: 1.55; color: #111;
+  font-size: 12pt; line-height: 1.6; color: #111;
+  overflow-wrap: break-word;
 }
-.contract-doc h3 { text-align: center; font-weight: 700; font-size: 14pt; margin: 0 0 14px; }
-.contract-doc h4 { font-weight: 700; font-size: 12pt; margin: 16px 0 6px; }
-.contract-doc p { margin: 6px 0; text-align: justify; }
-.contract-doc ul, .contract-doc ol { margin: 6px 0 6px 22px; }
-.contract-doc .ct-company { text-align: center; font-weight: 700; letter-spacing: .04em; }
+.contract-doc .ct-letterhead {
+  display: flex; align-items: center; gap: 16px;
+  border-bottom: 2px solid #111; padding-bottom: 10px; margin-bottom: 16px;
+}
+.contract-doc .ct-logo { width: 3.2cm; height: auto; flex: 0 0 auto; }
+.contract-doc .ct-logo-wide { width: 5cm; }
+.contract-doc .ct-head-text { min-width: 0; }
+.contract-doc .ct-head-text p { margin: 0; text-align: left; }
+.contract-doc .ct-centre { font-size: 11pt; }
+.contract-doc h3 { text-align: center; font-weight: 700; font-size: 16pt; line-height: 1.3; margin: 0 0 14px; }
+.contract-doc h4 { font-weight: 700; font-size: 12.5pt; margin: 16px 0 6px; break-after: avoid; page-break-after: avoid; }
+.contract-doc p { margin: 7px 0; text-align: justify; orphans: 2; widows: 2; }
+.contract-doc ul, .contract-doc ol { margin: 7px 0; padding-left: 22px; }
+.contract-doc li { margin: 3px 0; break-inside: avoid; page-break-inside: avoid; }
+.contract-doc .ct-company { text-align: center; font-weight: 700; font-size: 12.5pt; letter-spacing: .04em; }
 .contract-doc .ct-subj { font-weight: 700; margin-top: 12px; }
-.contract-doc .ct-sign { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 36px; }
-.contract-doc .ct-sigline { margin-top: 56px; border-top: 0; }
+/* 老師資料填入值底線（跟參考檔空白位底線樣式） */
+.contract-doc .ct-fill { text-decoration: underline; text-underline-offset: 2px; }
+/* 簽署區：雙欄頂部對齊，簽名線之上留 2.8cm 空白俾簽名，
+   姓名/日期喺線下逐行列明，成區唔分頁切斷 */
+.contract-doc .ct-sign { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; margin-top: 30px; align-items: start; break-inside: avoid; page-break-inside: avoid; }
+.contract-doc .ct-sign-cell p { margin: 4px 0; text-align: left; }
+.contract-doc .ct-sign-party { min-height: 3.2em; }
+.contract-doc .ct-sigspace { height: 2.8cm; border-bottom: 1.2px solid #111; margin: 4px 0 8px; }
+.contract-doc .ct-siglabel { font-size: 10.5pt; color: #333; margin-bottom: 10px !important; }
+.contract-doc .ct-sigline { margin-top: 10px !important; }
 .print-only { display: none; }
 .print-only-inline { display: none; }
 
@@ -121,10 +140,22 @@ body {
   body.printing .print-only-inline { display: inline !important; }
   body.printing .screen-only { display: none !important; }
   #print-area .payslip-paper { border: 0; box-shadow: none; max-width: none; margin: 0; }
-  #print-area .contract-doc { border: 0; box-shadow: none; width: auto; max-width: none; margin: 0; }
+  #print-area .contract-doc { border: 0; box-shadow: none; width: 21cm; max-width: none; margin: 0; }
 }
 
 /* ---------- 細熒幕 ---------- */
 @media (max-width: 640px) {
   .login-card { margin: 12px; padding: 18px; }
+}
+
+/* 合約 PDF 下載離屏渲染：同列印一樣顯示 print-only 號碼、收埋底線 */
+.ct-exporting .print-only { display: block !important; }
+.ct-exporting .print-only-inline { display: inline !important; }
+.ct-exporting .screen-only { display: none !important; }
+.ct-exporting .contract-doc { border: 0; box-shadow: none; margin: 0; width: 21cm; }
+@media (max-width: 640px) {
+  .contract-doc { padding: 24px 18px; }
+  .contract-doc .ct-logo { width: 2.2cm; }
+  .contract-doc .ct-logo-wide { width: 3.6cm; }
+  .contract-doc .ct-sign { gap: 20px; }
 }
