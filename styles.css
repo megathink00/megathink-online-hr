@@ -86,12 +86,23 @@ body {
 }
 .payslip-watermark img { display: block; width: 12cm; height: 12cm; object-fit: contain; opacity: 0.4; }
 .payslip-content { position: relative; z-index: 1; }
+/* 合約跟公司正本：A4、Times 12pt、條款編號、雙欄簽署 */
 .contract-doc {
-  background: #fff; border: 1px solid #e2e8f0; border-radius: 16px;
-  padding: 24px 28px; margin: 12px 0; max-width: 760px;
+  background: #fff; border: 1px solid #e2e8f0;
+  padding: 1.8cm 2cm; margin: 12px 0; width: 21cm; max-width: 100%;
+  font-family: "Times New Roman", "PMingLiU", serif;
+  font-size: 12pt; line-height: 1.55; color: #111;
 }
-.contract-doc h3 { text-align: center; font-weight: 700; }
+.contract-doc h3 { text-align: center; font-weight: 700; font-size: 14pt; margin: 0 0 14px; }
+.contract-doc h4 { font-weight: 700; font-size: 12pt; margin: 16px 0 6px; }
+.contract-doc p { margin: 6px 0; text-align: justify; }
+.contract-doc ul, .contract-doc ol { margin: 6px 0 6px 22px; }
+.contract-doc .ct-company { text-align: center; font-weight: 700; letter-spacing: .04em; }
+.contract-doc .ct-subj { font-weight: 700; margin-top: 12px; }
+.contract-doc .ct-sign { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 36px; }
+.contract-doc .ct-sigline { margin-top: 56px; border-top: 0; }
 .print-only { display: none; }
+.print-only-inline { display: none; }
 
 /* ---------- 列印：只印列印區 ---------- */
 /* 糧單 A4 列印：頁邊 0，邊界由糧單紙本身嘅 2cm padding 提供，印出嚟上下左右都係 2cm。 */
@@ -107,8 +118,10 @@ body {
   .page-break { page-break-after: always; }
   .no-print { display: none !important; }
   body.printing .print-only { display: block !important; }
+  body.printing .print-only-inline { display: inline !important; }
+  body.printing .screen-only { display: none !important; }
   #print-area .payslip-paper { border: 0; box-shadow: none; max-width: none; margin: 0; }
-  #print-area .contract-doc { border: 0; box-shadow: none; max-width: none; margin: 0; padding: 0; }
+  #print-area .contract-doc { border: 0; box-shadow: none; width: auto; max-width: none; margin: 0; }
 }
 
 /* ---------- 細熒幕 ---------- */

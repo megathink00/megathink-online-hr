@@ -3312,11 +3312,13 @@ var CONTRACT_SUBJECTS = [
 function renderContracts() {
   var v = viewEl(
     '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="file-signature" class="w-5 h-5 text-indigo-600"></i> 出合約</h2>' +
-    '<p class="text-xs sm:text-sm text-slate-500 mt-1">HR 影身份證上傳或人手入資料、入出糧戶口號碼同戶口名、揀科目，App 按科目計法自動出合約。範本：Think.Math Group Limited，Director Leung Charn Pong Edward，3 頁，第 3 節按科目計法。</p>' +
+    '<p class="text-xs sm:text-sm text-slate-500 mt-1">HR 影身份證上傳或人手入資料、入出糧戶口號碼同戶口名、揀科目，App 按科目計法自動出合約。按公司正本格式生成：網上＝Self Employed Contract（英文，3 頁，9 條款）；實體＝中文自僱導師聘書（2 頁）。只替換姓名、日期、科目計法等變數。</p>' +
     '<p class="text-xs text-slate-500 mt-1"><strong>唔會做的事：</strong>上傳嘅身份證相唔會自動讀出姓名／身份證號碼／銀行戶口／MPF；呢頁唔會顯示身份證號碼、銀行戶口號碼、MPF。銀行戶口號碼只係用嚟寫入合約文件本身，輸入嗰陣會遮住，唔會喺畫面其他地方顯示。</p>' +
     '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">' +
     '<label class="block text-xs font-semibold text-slate-700">老師姓名 <input id="ct-teacher" type="text" placeholder="例如：陳大文" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '<label class="block text-xs font-semibold text-slate-700">身份證上英文名 <input id="ct-idname" type="text" placeholder="合約上嘅英文全名" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">Country（正本欄位） <input id="ct-country" type="text" value="HONG KONG" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
+    '<label class="block text-xs font-semibold text-slate-700">ID/passport number（正本欄位，只印文件） <input id="ct-idno" type="password" autocomplete="off" placeholder="輸入後遮住，唔儲存唔顯示" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '<label class="block text-xs font-semibold text-slate-700">生效日期 <input id="ct-effective" type="date" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '<label class="block text-xs font-semibold text-slate-700">渠道 <select id="ct-channel" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal bg-white"><option value="online">網上</option><option value="inperson">實體</option></select></label>' +
     '<label class="block text-xs font-semibold text-slate-700">戶口名 <input id="ct-bankname" type="text" placeholder="出糧戶口名" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
@@ -3364,58 +3366,211 @@ function renderContracts() {
   refreshIcons();
 }
 
-function generateContract() {
-  var teacher = $('ct-teacher').value.trim();
-  var idname = $('ct-idname').value.trim();
-  var effective = $('ct-effective').value;
-  var channel = $('ct-channel').value;
-  var bankName = $('ct-bankname').value.trim();
-  var bankNo = $('ct-bankno').value; // 只用嚟寫入合約文件，唔喺畫面顯示
-  var st = $('ct-status');
-  if (!teacher) { if (st) st.textContent = '請填老師姓名。'; return; }
-  var subjects = [];
-  document.querySelectorAll('.subject-row').forEach(function (row) {
-    var s = row.querySelector('.ct-subject').value;
-    var m = row.querySelector('.ct-method').value;
-    var n = row.querySelector('.ct-note').value.trim();
-    subjects.push({ subject: s, method: m, note: n });
-  });
-  if (!subjects.length) { if (st) st.textContent = '請加最少一科。'; return; }
-  var methodText = {
-    progressive: '小學數學累進分成：每月累計 ≤15 堂，老師 50%；16–35 堂，老師 55%；≥36 堂，老師 60%。',
-    fixed60: '固定分成：老師 60%，公司 40%。',
-    fixed70: '固定分成：老師 70%，公司 30%。',
-    hourly: '時薪制（見備註）。',
-    fixedamount: '固定每堂金額（見備註）。'
-  };
-  var today = new Date();
-  var todayStr = today.getFullYear() + ' 年 ' + (today.getMonth() + 1) + ' 月 ' + today.getDate() + ' 日';
-  var html = '<div class="contract-doc" id="contract-doc">';
-  html += '<h3>自僱導師合約（Self-Employed Tutor Contract）</h3>';
-  html += '<p>Think.Math Group Limited（「公司」）與 ' + esc(teacher) +
-    (idname ? '（' + esc(idname) + '）' : '') + '（「導師」）訂立本合約，生效日期 ' +
-    esc(effective || '（未填）') + '，渠道：' + esc(channel === 'online' ? '網上課程' : '實體課程') + '。</p>';
-  html += '<h4>1. 職責</h4><p>導師按公司安排授課，使用自備教材（如合約另有註明除外），按出席計酬。</p>';
-  html += '<h4>2. 支薪</h4><p>每月計糧一次，出糧日為下個月 7 號。出糧戶口名：' + esc(bankName || '（未填）') +
-    '。戶口號碼已記錄喺合約文件，唔會喺 App 畫面顯示。</p>';
-  html += '<h4>3. 各科計法</h4><table class="w-full text-left border-collapse text-xs sm:text-sm"><thead><tr class="border-b border-slate-300"><th class="py-2 pr-2">科目</th><th class="py-2 pr-2">計法</th><th class="py-2">備註</th></tr></thead><tbody>';
+// 公司正本格式生成（2026-12-15 用戶要求：必須用公司現有合約格式）。
+// 網上正本：Self Employed Contract，THINK. MATH GROUP LIMITED，A4 3 頁，
+// 條款 1 Scope of Work / 2 Terms / 3 Compensation / 4 MPF /
+// 5 Teaching hours Calculation / 6 Termination of Employment /
+// 7 Confidentiality / 8 Miscellaneous / 9 Governing Law，簽署欄 Director + Tutor。
+// 實體正本：中文聘書，A4 2 頁，職位/聘用期/薪酬(按課程而定)/強積金/
+// 聘用的終止/不可競爭/保密/其他規則，簽署欄主管 + 僱員姓名/H.K.I.D。
+// 敏感欄（ID/passport number、H.K.I.D、出糧戶口號碼）只以 print-only
+// 寫入文件，畫面預覽只見底線，唔儲存。
+var CONTRACT_SUBJECT_EN = {
+  '小學數學': 'Primary Math', '中學數學': 'Secondary Math',
+  '小學中文': 'Primary Chinese', '中學中文': 'Secondary Chinese',
+  '小學英文': 'Primary English', '中學英文': 'Secondary English',
+  '小學科學': 'Primary Science', '中學科學': 'Secondary Science',
+  '化學': 'Chemistry', '生物': 'Biology', '物理': 'Physics',
+  '人文': 'Humanities', '常識': 'General Studies', '其他': 'Other'
+};
+function contractDateEn(iso) {
+  if (!iso) return { day: '____', monthYear: '____________', dmy: '____/____/________' };
+  var p = iso.split('-');
+  var mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(p[1]) - 1];
+  return { day: String(Number(p[2])), monthYear: mon + ' ' + p[0],
+    dmy: p[2] + '/' + p[1] + '/' + p[0] };
+}
+function contractCompensationEn(subjects) {
+  var html = '';
   subjects.forEach(function (s) {
-    html += '<tr class="border-b border-slate-100"><td class="py-2 pr-2">' + esc(s.subject) + '</td><td class="py-2 pr-2">' + esc(methodText[s.method] || s.method) + '</td><td class="py-2">' + esc(s.note) + '</td></tr>';
+    var name = CONTRACT_SUBJECT_EN[s.subject] || s.subject;
+    html += '<p class="ct-subj">' + esc(name) + (s.note ? ' (' + esc(s.note) + ')' : '') + '</p>';
+    if (s.method === 'progressive') {
+      html += '<p>This amount will be distributed between the Company and the Tutor ' +
+        'according to the following ratio based on monthly attendance.</p><ul>' +
+        '<li>For 15 attendances or below: 50/50</li>' +
+        '<li>For 16 to 35 attendances: 45/55</li>' +
+        '<li>For 36 attendances or above: 40/60</li></ul>';
+    } else if (s.method === 'fixed60' || s.method === 'fixed70') {
+      var ratio = s.method === 'fixed60' ? '40/60' : '30/70';
+      html += '<p>The Tutor fee for each class will be based on the actual amount received ' +
+        'and will be split in a ' + ratio + ' ratio between the Company and the Tutor.</p>';
+    } else if (s.method === 'hourly') {
+      html += '<p>Tutor fees will be calculated based on the student\'s monthly attendance ' +
+        'and the following hourly rates:</p><ul>' +
+        String(s.note || '').split(/[；;\n]/).filter(Boolean).map(function (line) {
+          return '<li>' + esc(line.trim()) + '</li>';
+        }).join('') + '</ul>';
+    } else {
+      html += '<p>Tutor fees will be calculated at a fixed amount per lesson' +
+        (s.note ? ': ' + esc(s.note) : '') + '.</p>';
+    }
   });
-  html += '</tbody></table>';
-  html += '<p>註：學費先扣信用卡手續費（每宗交易 3.4%＋$2.35，按實際收款計），再按上面分成計。Sanko Tsang 例外：網上所有堂一律固定 $' + sankoRateLive + '／堂，唔扣手續費，唔計入數學累計；學生 Curtis Kwok 嘅堂全部排除。</p>';
-  html += '<h4>4. 其他</h4><p>導師為自僱人士，強積金自理（糧單不列 MPF）。本合約一式兩份，雙方各執一份。</p>';
-  html += '<p>公司代表：Leung Charn Pong Edward（Director，Think.Math Group Limited）</p>';
-  html += '<p>導師簽署：____________________　日期：' + esc(todayStr) + '</p>';
-  html += '<p class="text-xs text-slate-500">呢份係 App 生成嘅合約草稿，請 HR 核對後先列印／上傳做正本。銀行戶口號碼只會出現喺列印出嚟嘅文件，唔會喺 App 畫面顯示。</p>';
-  html += '</div>';
-  // 銀行戶口號碼只寫入列印文件，唔寫入畫面 HTML（避免喺 DOM 留低）。
+  return html;
+}
+function buildContractHtml(d) {
+  var dt = contractDateEn(d.effective);
+  var idPrint = d.idNo ? '<span class="print-only-inline">' + esc(d.idNo) + '</span>' +
+    '<span class="screen-only">________________</span>' : '________________';
+  var bankPrint = d.bankNo ? '<p class="print-only">Payment account: ' +
+    esc(d.bankName || '') + ' ' + esc(d.bankNo) + '</p>' : '';
+  if (d.channel === 'inperson') {
+    var p = d.effective ? d.effective.split('-') : null;
+    var dateCn = p ? p[0] + ' 年 ' + Number(p[1]) + ' 月 ' + Number(p[2]) + ' 日' : '____ 年 __ 月 __ 日';
+    var salary = subjectsSalaryCn(d.subjects);
+    return '<div class="contract-doc" id="contract-doc">' +
+      '<p class="ct-company">THINK.MATH GROUP LIMITED</p>' +
+      '<p>致 ' + esc(d.idname || d.teacher) + ' :</p>' +
+      '<p>於 ' + dateCn + '起，我們樂意根據下列條件聘用您為 自僱導師 :</p>' +
+      '<h4>職位</h4><p>職位為 自僱導師。主要職責是自備教材及教導學生。</p>' +
+      '<h4>聘用期</h4><p>聘用日期自 ' + dateCn + '開始。</p>' +
+      '<h4>薪酬(按課程而定)</h4>' + salary + bankPrint +
+      '<h4>強積金</h4><p>根據勞工法例安排。</p>' +
+      '<h4>聘用的終止</h4><p>簽署本僱傭合約後，本校及您都可以根據下列情況終止僱傭關係：</p><ol>' +
+      '<li>受聘首7天期間︰以7天的書面通知或代通知金;</li>' +
+      '<li>受聘首兩個月期間︰以30天的書面通知或代通知金;</li>' +
+      '<li>受聘首三個月或以上期間︰以60天的書面通知或代通知金;</li>' +
+      '<li>若發現您有任何行為不檢，或任何有損本校利益及形象之行為，本校可以無須通知而立刻終止聘用。</li></ol>' +
+      '<h4>不可競爭</h4><p>在聘用終止之後的24個月內，您絕對不能以任何方式，直接或間接經營或受聘與' +
+      'Mega Think Education Centre或 Think.Math Group Limited相關的教育業務。</p>' +
+      '<h4>保密</h4><p>在受聘期間及在聘用終止之後，您均不能向任何第三者透露本校的所有事務運作及任何資料。</p>' +
+      '<h4>其他規則</h4><ol>' +
+      '<li>您的受聘會受管理層不時發出的規定、章則或指引的規範，並受僱傭條例管轄。</li>' +
+      '<li>本公司保留不時對本合約條款進行合理變更的權利</li>' +
+      '<li>請假需要兩個星期前通知。</li>' +
+      '<li>必須準時上課及下課後匯報學生上課報告。</li></ol>' +
+      '<p>如願意接受本聘書所列出的各項聘用條件，請將已簽署的聘書正本交回本校。' +
+      '我們深信您的資歷，定必可以發揮所長，開拓您在教育的事業。</p>' +
+      '<div class="ct-sign"><div>Mega Think Education Centre<br>Think.Math Group Limited' +
+      '<p class="ct-sigline">主管︰_ Leung Charn Pong Edward____</p>' +
+      '<p>日期︰___________________________</p></div>' +
+      '<div>僱員姓名︰ ' + esc(d.idname || d.teacher) +
+      '<p class="ct-sigline">H.K.I.D︰ ' + idPrint + '</p>' +
+      '<p>日期︰ ___________________________</p></div></div></div>';
+  }
+  var subjEn = d.subjects.map(function (s) {
+    return CONTRACT_SUBJECT_EN[s.subject] || s.subject;
+  }).join(', ');
+  return '<div class="contract-doc" id="contract-doc">' +
+    '<p class="ct-company">THINK. MATH GROUP LIMITED</p>' +
+    '<h3>Self Employed Contract</h3>' +
+    '<p><strong>THIS CONTRACT</strong> is made this _' + dt.day + '_ day of _' + dt.monthYear +
+    ', by and between Think.Math Group Limited (hereinafter "School"), and ID name ' +
+    esc(d.idname || d.teacher) + ' , Country ' + esc(d.country || 'HONG KONG') +
+    ' ID/passport number ' + idPrint + ' (hereinafter "Tutor").</p>' +
+    '<p>With effect from ' + dt.dmy + ' , we are pleased to engage you as Self-Employed ' +
+    'Primary and Secondary Tutor under the following criteria:</p>' +
+    '<h4>1. Scope of Work</h4>' +
+    '<p>a. The Tutor agrees to provide tutoring services to the School in the following ' +
+    'subject(s): Regular ' + esc(subjEn) + '. The Tutor will act as an agent of the School, ' +
+    'delivering educational services to students as directed by the School. The main ' +
+    'responsibilities include teaching, preparing teaching materials, managing teaching ' +
+    'timeslots, reporting teaching progress to parents, responding to parents\' inquiries, ' +
+    'and managing student attendance through the school-designated channel(s).</p>' +
+    '<p>b. The Tutor shall be responsible for preparing the teaching materials and examination ' +
+    'papers for the subjects taught, and ensuring the quality of instruction. The Tutor shall be ' +
+    'required to regularly update their availability schedule for lessons. In the event that a time ' +
+    'slot is booked by a student, the Tutor shall assume responsibility for that appointment and ' +
+    'shall not be entitled to excuse any failure to fulfill it on the grounds of not having updated ' +
+    'their schedule.</p>' +
+    '<h4>2. Terms</h4><p>The Contract shall commence on ' + dt.dmy +
+    ' unless earlier terminated as provided herein.</p>' +
+    '<h4>3. Compensation</h4><ul><li>Compensation<br>' +
+    'The School agrees to compensate the Tutor based on the actual revenue received of each class.' +
+    contractCompensationEn(d.subjects) +
+    '<p>Calculation Method:</p>' +
+    '<p>Actual tuition fees refer to the amount after deducting credit card processing fees ' +
+    '(actual received amount x 3.4% + $2.35/transaction) (which can be adjusted based on ' +
+    'data provided by the credit card company). Actual charges are calculated based on the ' +
+    'attendance rate of the students being taught by the Tutor. The Tutor should verify the ' +
+    'attendance of students before and after classes, and in case of any disputes regarding ' +
+    'student attendance, the Tutor should report accordingly.</p>' +
+    '<p>Commission payments will be disbursed on the seventh day of the subsequent month.</p>' +
+    bankPrint + '</li></ul>' +
+    '<h4>4. MPF</h4><p>Self-Employed Person under the MPF System is required to make mandatory ' +
+    'contributions equal to 5% of their relevant income to an MPF scheme at regular intervals. ' +
+    'Contributions are subject to the minimum and maximum relevant income levels. The Tutor ' +
+    'should contribute in accordance with the Laws of Hong Kong.</p>' +
+    '<h4>5. Teaching hours Calculation</h4>' +
+    '<p>a. The Teaching hours will be calculated as per student attendance by the ' +
+    'School-designated channel(s).</p>' +
+    '<p>b. The tutor should check the student\'s attendance before and after the lesson.</p>' +
+    '<p>c. The tutor should report any disputes regarding student attendance records.</p>' +
+    '<h4>6. Termination of Employment</h4>' +
+    '<p>a. Upon signing this employment contract, either party may terminate this Agreement by ' +
+    'providing 30 days\' advance written notice to the other party and completing all ' +
+    'outstanding paid lessons.</p>' +
+    '<p>b. If you are found to have engaged in any misconduct or any behavior that is detrimental ' +
+    'to the interests and image of the School, the School may terminate the contract ' +
+    'immediately without notice.</p>' +
+    '<h4>7. Confidentiality</h4>' +
+    '<p>c. The Tutor agrees to keep all student information confidential and not to disclose such ' +
+    'information to any third party without the prior written consent of the School.</p>' +
+    '<p>d. The Tutor agrees not to disclose the School business operation to third parties.</p>' +
+    '<p>e. No private communication with parents or students is permitted; any such communication ' +
+    'will be deemed a serious violation. All communication must be conducted through the ' +
+    'company\'s designated platform. Under no circumstances shall the contractor provide personal ' +
+    'contact information to parents or any third parties, including but not limited to phone ' +
+    'numbers, WhatsApp, WeChat, or other communication tools. Any breach of this provision will ' +
+    'be considered a violation of company regulations and may result in immediate termination of ' +
+    'the contract and the pursuit of legal remedies.</p>' +
+    '<h4>8. Miscellaneous</h4><p>The Company reserves the right to make reasonable changes to ' +
+    'the terms of this Agreement from time to time.</p>' +
+    '<h4>9. Governing Law</h4><p>This Agreement shall be governed by and construed in accordance ' +
+    'with the laws of Hong Kong.</p>' +
+    '<p>Please return the signed contract to the School if you accept all the terms herein. We are ' +
+    'confident that your qualifications will enable you to advance your career in the education industry</p>' +
+    '<div class="ct-sign"><div>Mega Think Math Education Centre<br>Think.Math Group Limited' +
+    '<p class="ct-sigline">Signature</p><p>Director: Leung Charn Pong Edward</p>' +
+    '<p>Date: ___________________________</p></div>' +
+    '<div>The Tutor<p class="ct-sigline">Signature</p>' +
+    '<p>The Tutor Name: ' + esc(d.idname || d.teacher) + '</p>' +
+    '<p>Date: ___________________________</p></div></div></div>';
+}
+function subjectsSalaryCn(subjects) {
+  var lines = subjects.map(function (s) {
+    var m = { progressive: '按每月出席累進分成（15堂或以下公司/老師 50/50、16–35堂 45/55、36堂或以上 40/60）',
+      fixed60: '由老師準備教材，按堂數課算，該課堂實際收取學費 60 %',
+      fixed70: '由老師準備教材，按堂數課算，該課堂實際收取學費 70 %',
+      hourly: '教材由我司提供基本時薪港幣 ' + (s.note || '100') + ' 元(不包括任何休息日及午飯時段)',
+      fixedamount: '固定每堂港幣 ' + (s.note || '____') + ' 元' }[s.method] || s.method;
+    return '<li>' + esc(s.subject) + '：' + esc(m) + '</li>';
+  });
+  return '<ol>' + lines.join('') + '</ol>';
+}
+function generateContract() {
+  var d = {
+    teacher: $('ct-teacher').value.trim(), idname: $('ct-idname').value.trim(),
+    country: $('ct-country').value.trim(), idNo: $('ct-idno').value.trim(),
+    effective: $('ct-effective').value, channel: $('ct-channel').value,
+    bankName: $('ct-bankname').value.trim(), bankNo: $('ct-bankno').value,
+    subjects: []
+  };
+  var st = $('ct-status');
+  if (!d.teacher && !d.idname) { if (st) st.textContent = '請填老師姓名。'; return; }
+  document.querySelectorAll('.subject-row').forEach(function (row) {
+    d.subjects.push({ subject: row.querySelector('.ct-subject').value,
+      method: row.querySelector('.ct-method').value,
+      note: row.querySelector('.ct-note').value.trim() });
+  });
+  if (!d.subjects.length) { if (st) st.textContent = '請加最少一科。'; return; }
   var preview = $('ct-preview');
-  preview.innerHTML = html +
+  preview.innerHTML = buildContractHtml(d) +
+    '<p class="text-xs text-slate-500">預覽即列印樣（敏感號碼畫面只見底線，列印先出）。請 HR 核對後先列印／存 PDF。</p>' +
     '<div class="flex flex-wrap gap-2 mt-3"><button type="button" id="ct-print" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">列印／存 PDF</button> ' +
     '<button type="button" id="ct-upload" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">上傳呢份合約做正本</button> ' +
     '<span class="text-xs text-slate-500 self-center" id="ct-upload-status"></span></div>';
-  if (st) st.textContent = '已生成預覽，請核對。';
+  if (st) st.textContent = '已按公司正本格式生成預覽，請核對。';
   $('ct-print').addEventListener('click', function () {
     var pa = $('print-area');
     pa.innerHTML = $('contract-doc').outerHTML;
@@ -3431,14 +3586,6 @@ function generateContract() {
     if (ust) ust.textContent = '請先撳「列印／存 PDF」將合約存做 PDF，然後去「全部老師資料」撳入嗰位老師，喺「合約檔案（正本）」上傳嗰個 PDF。';
     switchTab('tutors');
   });
-  // 將銀行戶口號碼寫入列印文件嘅隱藏欄（只喺列印嗰陣先出現喺紙上面，唔喺畫面顯示）。
-  if (bankNo) {
-    var doc = $('contract-doc');
-    var p = document.createElement('p');
-    p.className = 'print-only';
-    p.textContent = '出糧戶口號碼（只印喺文件上）：' + bankNo;
-    doc.appendChild(p);
-  }
 }
 
 // ---------------------------------------------------------------------------
