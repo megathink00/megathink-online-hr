@@ -3761,7 +3761,7 @@ function renderSettings() {
 // ============================================================================
 var CLAIMANTS = ['Biki', 'Edward', 'Stephanie', 'Henry'];
 var CLAIM_CATEGORIES = ['清潔', '水電', '廣告', '傢俬設備', '交通', '餐飲', '政府費用', '影印機', '郵費', '雜項'];
-var claimsState = { data: null, canApprove: false, isHR: false, search: '', receiptFileId: null, receiptDataUrl: null };
+var claimsState = { data: null, canApprove: false, isHR: false, search: '', receiptFileId: null, receiptDataUrl: null, receiptKind: null, ocr: null };
 
 function cleaningSaturdays(month) {
   var p = String(month || '').split('-'), y = Number(p[0]), m = Number(p[1]), out = [];
@@ -3792,112 +3792,254 @@ function claimProblems(rec, all) {
 // OCR 文字抽商戶/日期/銀碼（中英文、印刷手寫；抽唔準由 HR 改，全部欄位可改）
 function parseReceiptText(text) {
   var t = String(text || '');
-  var lines = t.split(/\n+/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 1; });
-  // 銀碼：優先「總計/Total/應付/合計」嗰行；餘額、找款、現金、八達通號碼、電話一律唔當銀碼
-  var excludeRe = /餘額|Remaining|找款|Change|現金|Cash|八達通號碼|交易號碼|機號|店號|Till|Cashier|電話|Tel/i;
-  var totalRe = /總計|總額|合計|應付|銀碼|金額|Total|Amount Due|Grand Total/i;
+  var lines = t.split(/\n+/).map(function (x) { return x.trim(); }).filter(function (x) { return x.length > 1; });
+  var flags = [];
+  // 黑名單：餘額/找續/現金交收/號碼永不做銀碼候選
+  var excludeRe = /餘額|結餘|Remaining|Balance|找款|找續|Change|現金|Cash Tendered|八達通號碼|交易號碼|機號|店號|Till|Cashier|電話|Tel|上期/i;
+  // 白名單標籤
+  var totalRe = /總計|總額|合計|應付總額|應付|銀碼|金額|TOTAL|Amount Due|Grand Total|八達通增值|Octopus Top.?up/i;
   function lineAmounts(line) {
     var out = [], re = /\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d+)\b/g, m;
     while ((m = re.exec(line))) { var v = Number(m[1].replace(/,/g, '')); if (v > 0 && v < 1000000) out.push(v); }
     return out;
   }
-  var amount = null;
-  for (var i = 0; i < lines.length && amount === null; i++) {
-    if (totalRe.test(lines[i]) && !excludeRe.test(lines[i])) {
-      var a = lineAmounts(lines[i].replace(/^\D*\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/, ''));
-      if (a.length) amount = a[a.length - 1];
-      else {
-        // 「總計」同銀碼分兩行（常見排版）：睇之後兩行第一個銀碼
-        for (var n = i + 1; n <= i + 2 && n < lines.length && amount === null; n++) {
-          if (excludeRe.test(lines[n])) break;
-          var b = lineAmounts(lines[n]);
-          if (b.length) amount = b[b.length - 1];
-        }
-      }
+  var candidates = []; // {value,label,confidence}
+  function addCand(v,label,conf){ if(v>0 && !candidates.some(function(c){return c.value===v&&c.label===label;})) candidates.push({value:v,label:label,confidence:conf}); }
+  lines.forEach(function(line,idx){
+    if (excludeRe.test(line)) return;
+    var hk = line.match(/HK\s*\$\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d+)/i);
+    if (hk) addCand(Number(hk[1].replace(/,/g,'')),'HK$','high');
+    else if (/HK\s*\$/i.test(line) && lines[idx+1] && !excludeRe.test(lines[idx+1])) {
+      var ha=lineAmounts(lines[idx+1]); if(ha.length) addCand(ha[ha.length-1],'HK$（下一行）','yellow');
     }
-  }
-  if (amount === null) {
-    // 冇總計行：用出現次數最多嘅銀碼（項目價同總計通常重複），唔用最大值（餘額會大過總計）
-    var freq = {};
-    lines.forEach(function (line) {
-      if (excludeRe.test(line)) return;
-      if (/^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/.test(line)) return;
-      // 有 $ 號嘅銀碼權重高啲；「2026年11月」啲年份月份數字唔當銀碼
-      var cleaned = line.replace(/\d{4}\s*年\s*\d{1,2}\s*月(\s*\d{1,2}\s*日)?/g, '');
-      var dollar = cleaned.match(/\$\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d+)/g);
-      if (dollar) {
-        dollar.forEach(function (s) {
-          var v = Number(s.replace(/[$,\s]/g, ''));
-          if (v >= 1) freq[v] = (freq[v] || 0) + 3;
-        });
-        return;
-      }
-      lineAmounts(cleaned).forEach(function (v) { if (v >= 1) freq[v] = (freq[v] || 0) + 1; });
+    if (totalRe.test(line)) {
+      var cleaned=line.replace(/^\D*\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/,'');
+      var a=lineAmounts(cleaned);
+      // 八達通增值行可能同時有卡號長數字，取最後一個合理銀碼
+      if (a.length) addCand(a[a.length-1], line.slice(0,30),'high');
+      else for (var n=idx+1;n<=idx+2&&n<lines.length;n++){ if(excludeRe.test(lines[n]))break; var b=lineAmounts(lines[n]); if(b.length){addCand(b[b.length-1],line.slice(0,30)+'（下一行）','yellow');break;} }
+    }
+  });
+  var amount=null, amountConf='red';
+  var distinct=[]; candidates.forEach(function(c){if(distinct.indexOf(c.value)===-1)distinct.push(c.value);});
+  if (distinct.length===1){ amount=distinct[0]; amountConf=candidates.some(function(c){return c.confidence==='high';})?'high':'yellow'; }
+  else if (distinct.length>1){ flags.push('銀碼候選衝突：'+distinct.join(' / ')+'，請人手揀，唔自動揀最大'); }
+  else {
+    // 無白名單：只收集 $ 銀碼做候選；單一值先自動填（黃燈），多值唔估
+    var freq={};
+    lines.forEach(function(line){ if(excludeRe.test(line))return;
+      var cl=line.replace(/\d{4}\s*年\s*\d{1,2}\s*月(\s*\d{1,2}\s*日)?/g,'');
+      (cl.match(/\$\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d+)/g)||[]).forEach(function(x){
+        var v=Number(x.replace(/[$,\s]/g,'')); if(v>=1){freq[v]=(freq[v]||0)+1; addCand(v,'$ 銀碼（無總計標籤）','yellow');}});
     });
-    var best = null, bestN = 0;
-    Object.keys(freq).forEach(function (k) { if (freq[k] > bestN) { bestN = freq[k]; best = Number(k); } });
-    amount = best;
+    var vals=Object.keys(freq).map(Number);
+    if(vals.length===1){amount=vals[0];amountConf='yellow';}
+    else if(vals.length>1) flags.push('多個銀碼候選，冇總計標籤，請人手揀');
   }
-  var date = null;
-  // 日期：優先「日期/Date」嗰行，跳過到期日/截止日；支援 2026年12月4日
-  function findDate(s) {
-    var m = s.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/) ||
-      s.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/) ||
-      s.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-    if (!m) return null;
-    if (m[1].length === 4) return m[1] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[3]).padStart(2, '0');
-    return m[3] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
-  }
-  for (var d = 0; d < lines.length && !date; d++) {
-    if (/日期|Date/i.test(lines[d]) && !/到期|截止|Due/i.test(lines[d])) date = findDate(lines[d]);
-  }
-  for (var d2 = 0; d2 < lines.length && !date; d2++) {
-    if (!/到期|截止|Due/i.test(lines[d2])) date = findDate(lines[d2]);
-  }
-  // 商戶：已知商戶名優先，其次第一行有意義文字（唔要純符號/數字行）
-  var merchant = '';
-  var known = [
-    [/CIRCLE\s*K/i, 'Circle K'], [/7[\s\-]?ELEVEN/i, '7-Eleven'], [/OK便利店|Circle K/i, 'Circle K'],
-    [/惠康|Wellcome/i, '惠康'], [/百佳|PARKnSHOP/i, '百佳'], [/中電|CLP/i, '中電'],
-    [/港鐵|MTR/i, '港鐵'], [/Canon|佳能/i, 'Canon'], [/聖安娜|Saint Honore/i, '聖安娜'],
-    [/東海堂/i, '東海堂'], [/GOGOVAN/i, 'GOGOVAN'], [/Lalamove/i, 'Lalamove'], [/Meta|Facebook/i, 'Meta']
-  ];
-  for (var k = 0; k < known.length; k++) { if (known[k][0].test(t)) { merchant = known[k][1]; break; } }
-  if (!merchant) {
-    for (var j = 0; j < Math.min(lines.length, 5); j++) {
-      if (/[A-Za-z\u4e00-\u9fff]{2,}/.test(lines[j]) && !/店號|機號|Store|Till|Cashier|^\d/.test(lines[j])) { merchant = lines[j].slice(0, 40); break; }
-    }
-  }
-  // 類別＋用途按關鍵字推斷
-  var category = '雜項', purpose = '';
-  if (/(八達通|Octopus).{0,6}(增值|充值|Top.?up)|(增值|充值).{0,6}(八達通|Octopus)/i.test(t)) { category = '交通'; purpose = '八達通增值'; }
-  else if (/的士|Taxi|GOGOVAN|Lalamove|運費|交通/i.test(t)) category = '交通';
-  else if (/中電|電費|水費|煤氣/i.test(t)) category = '水電';
-  else if (/Canon|影印/i.test(t)) category = '影印機';
-  else if (/廣告|Meta|Facebook|小紅書/i.test(t)) category = '廣告';
-  else if (/清潔|漂白水|垃圾袋|地拖/i.test(t)) category = '清潔';
-  else if (/郵費|Postage/i.test(t)) category = '郵費';
-  else if (/餐|飯|餅|蛋糕|乳豬|午餐|Dinner/i.test(t)) category = '餐飲';
-  else if (/枱|櫃|窗簾|白板|傢俬/i.test(t)) category = '傢俬設備';
-  else if (/地政|商業登記|政府/i.test(t)) category = '政府費用';
-  return { amount: amount, date: date, merchant: merchant, category: category, purpose: purpose };
+  // 英文大寫金額（手寫/正式收據）：同數字衝突＝紅鎖
+  function wordsAmount(s2){var ones={zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19};var tens={twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90};var words=String(s2).toLowerCase().replace(/[^a-z\s]/g,' ').split(/\s+/).filter(Boolean);var total=0,cur=0,seen=false;for(var w=0;w<words.length;w++){var word=words[w];if(word in ones){cur+=ones[word];seen=true;}else if(word in tens){cur+=tens[word];seen=true;}else if(word==='hundred'){cur=(cur||1)*100;seen=true;}else if(word==='thousand'){total+=(cur||1)*1000;cur=0;seen=true;}else if(word==='and'||word==='only'||word==='dollars'||word==='dollar'||word==='hk'){if(word==='only'&&seen)break;}else if(seen)break;}return seen?total+cur:null;}
+  var sumOf=t.replace(/\s+/g,' ').match(/sum of[:\s]+([A-Za-z\s]+?)(?:\s+only\b|\s+in payment\b|$)/i);
+  var wordAmt=sumOf?wordsAmount(sumOf[1]+' only'):null;
+  var handwrittenConflict=false;
+  if(wordAmt){ addCand(wordAmt,'英文大寫金額','yellow');
+    if(amount!==null && Math.abs(amount-wordAmt)>0.005){handwrittenConflict=true;flags.push('手寫/大寫金額 $'+wordAmt+' 同數字銀碼 $'+amount+' 唔一致，紅鎖，HR核對後先可儲存');amountConf='red';}
+    else if(amount===null && distinct.length<=1){amount=wordAmt;amountConf='yellow';} }
+  // 日期：英文 10 Dec 2026 / Dec 10, 2026、中文、數字；跳到期日
+  var date=null,dateConf='red';
+  function findDate(s2){var months={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12};
+    var em=s2.match(/(\d{1,2})(?:st|nd|rd|th)?[\s\-\/](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[\s\-\/,]*(\d{4})/i)||s2.match(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s*(\d{4})/i);
+    if(em){var day=/^\d/.test(em[1])?em[1]:em[2];var mon=months[(/^\d/.test(em[1])?em[2]:em[1]).toLowerCase()];return em[3]+'-'+String(mon).padStart(2,'0')+'-'+String(day).padStart(2,'0');}
+    var m=s2.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/)||s2.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/)||s2.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+    if(!m)return null; if(m[1].length===4)return m[1]+'-'+String(m[2]).padStart(2,'0')+'-'+String(m[3]).padStart(2,'0');
+    return m[3]+'-'+String(m[2]).padStart(2,'0')+'-'+String(m[1]).padStart(2,'0');}
+  for(var d=0;d<lines.length&&!date;d++){if(/日期|Date/i.test(lines[d])&&!/到期|截止|Due/i.test(lines[d])){date=findDate(lines[d]);if(date)dateConf='high';}}
+  for(var d2=0;d2<lines.length&&!date;d2++){if(!/到期|截止|Due/i.test(lines[d2])){date=findDate(lines[d2]);if(date)dateConf='yellow';}}
+  if(!date)flags.push('日期讀唔到，請人手填');
+  // Claim人：只認 RECEIVED FROM（同行或下一行）唯一配對
+  var claimant=null,claimantConf='red';
+  var seg=''; lines.forEach(function(line,idx){var m=line.match(/RECEIVED\s+FROM[:\s]*(.*)/i);if(m)seg+=(m[1]||'')+' '+(lines[idx+1]||'')+' ';});
+  if(seg){var hits=CLAIMANTS.filter(function(c){return new RegExp('\\b'+c+'\\b','i').test(seg);});
+    if(hits.length===1){claimant=hits[0];claimantConf='high';}
+    else flags.push('RECEIVED FROM 配對唔唯一（'+(hits.join('/')||'冇員工名')+'），唔自動填claim人');}
+  // 商戶：只跟收據文字；已知名高信心，第一行黃燈，唔估
+  var merchant='',merchantConf='red';
+  var known=[[/CIRCLE\s*K/i,'Circle K'],[/7[\s\-]?ELEVEN/i,'7-Eleven'],[/OK便利店/i,'Circle K'],[/惠康|Wellcome/i,'惠康'],[/百佳|PARKnSHOP/i,'百佳'],[/中電|CLP/i,'中電'],[/港鐵|MTR/i,'港鐵'],[/Canon|佳能/i,'Canon'],[/聖安娜|Saint Honore/i,'聖安娜'],[/東海堂/i,'東海堂'],[/GOGOVAN/i,'GOGOVAN'],[/Lalamove/i,'Lalamove'],[/Meta|Facebook/i,'Meta'],[/\bBNI\b[\s\S]{0,30}INSPIRE|INSPIRE[\s\S]{0,30}\bBNI\b/i,'BNI Inspire'],[/\bBNI\b/i,'BNI']];
+  for(var k=0;k<known.length;k++){if(known[k][0].test(t)){merchant=known[k][1];merchantConf='high';break;}}
+  if(!merchant){for(var j=0;j<Math.min(lines.length,5);j++){if(/[A-Za-z\u4e00-\u9fff]{2,}/.test(lines[j])&&!/店號|機號|Store|Till|Cashier|RECEIVED|^\d/i.test(lines[j])){merchant=lines[j].slice(0,40);merchantConf='yellow';break;}}}
+  if(!merchant)flags.push('商戶讀唔到，請人手填');
+  // 用途：只抽收據明寫；冇就留空唔估
+  var purpose='',purposeConf='red',category='雜項';
+  var pm=t.match(/(?:用途|Purpose|For)[:：]\s*([^\n]{1,40})/i);
+  if(/(八達通|Octopus).{0,6}(增值|充值|Top.?up)|(增值|充值).{0,6}(八達通|Octopus)/i.test(t)){category='交通';purpose='八達通增值';purposeConf='high';}
+  else if(pm){purpose=pm[1].trim();purposeConf='high';}
+  else if(/\bMBA\b/.test(t)){purpose='MBA';purposeConf='high';}
+  else if(/清潔費/.test(t)){purpose='清潔費';purposeConf='yellow';}
+  if(/的士|Taxi|GOGOVAN|Lalamove|運費/i.test(t))category='交通';
+  else if(/中電|電費|水費|煤氣/i.test(t))category='水電';
+  else if(/Canon|影印/i.test(t))category='影印機';
+  else if(/廣告|Meta|Facebook|小紅書/i.test(t))category='廣告';
+  else if(/清潔|漂白水|垃圾袋|地拖/i.test(t))category='清潔';
+  else if(/郵費|Postage/i.test(t))category='郵費';
+  else if(/餐|飯|餅|蛋糕|乳豬|午餐|Dinner/i.test(t))category='餐飲';
+  else if(/枱|櫃|窗簾|白板|傢俬/i.test(t))category='傢俬設備';
+  else if(/地政|商業登記|政府/i.test(t))category='政府費用';
+  if(amount===null)flags.push('銀碼未定，請揀候選或人手填');
+  var confidence={amount:amountConf,date:dateConf,merchant:merchantConf,claimant:claimantConf,purpose:purposeConf};
+  var overall=Object.keys(confidence).some(function(x){return confidence[x]==='red';})?'red':(Object.keys(confidence).some(function(x){return confidence[x]==='yellow';})?'yellow':'high');
+  return {amount:amount,date:date,merchant:merchant,category:category,purpose:purpose,claimant:claimant,
+    amountCandidates:candidates,confidence:confidence,overallConfidence:overall,flags:flags,
+    handwrittenConflict:handwrittenConflict,wordAmount:wordAmt,rawText:t};
 }
 
 // 收據相方向修正（建議4基本版）：按 EXIF 方向旋正，輸出 JPEG dataURL
 function normalizeReceiptImage(file) {
-  return createImageBitmap(file, { imageOrientation: 'from-image' }).then(function (bmp) {
-    var canvas = document.createElement('canvas');
-    var scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
-    canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
-    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.85);
-  }).catch(function () {
-    return new Promise(function (resolve, reject) {
-      var r = new FileReader();
-      r.onload = function () { resolve(r.result); };
-      r.onerror = reject;
-      r.readAsDataURL(file);
+  // EXIF 方向自動轉正＋canvas 重編碼剝走 EXIF/GPS；失敗唔回原圖（避免 GPS 外洩），改報錯人手處理
+  function draw(bmp){var canvas=document.createElement('canvas');var scale=Math.min(1,1600/Math.max(bmp.width,bmp.height));
+    canvas.width=Math.round(bmp.width*scale);canvas.height=Math.round(bmp.height*scale);
+    canvas.getContext('2d').drawImage(bmp,0,0,canvas.width,canvas.height);return canvas.toDataURL('image/jpeg',0.85);}
+  if (window.createImageBitmap) return createImageBitmap(file,{imageOrientation:'from-image'}).then(draw);
+  return new Promise(function(resolve,reject){var img=new Image();var url=URL.createObjectURL(file);
+    img.onload=function(){try{resolve(draw(img));}catch(e){reject(e);}URL.revokeObjectURL(url);};
+    img.onerror=function(){URL.revokeObjectURL(url);reject(new Error('相片讀唔到'));};img.src=url;});
+}
+function rotateReceiptDataUrl(dataUrl,deg){
+  return new Promise(function(resolve,reject){var img=new Image();
+    img.onload=function(){var c=document.createElement('canvas');var swap=(deg%180!==0);
+      c.width=swap?img.height:img.width;c.height=swap?img.width:img.height;
+      var ctx=c.getContext('2d');ctx.translate(c.width/2,c.height/2);ctx.rotate(deg*Math.PI/180);
+      ctx.drawImage(img,-img.width/2,-img.height/2);resolve(c.toDataURL('image/jpeg',0.85));};
+    img.onerror=reject;img.src=dataUrl;});
+}
+function ocrReceiptDataUrl(dataUrl){
+  // 先試現方向；讀唔齊關鍵欄先試 90/270/180，揀信心最高（唔無謂燒時間）
+  function score(p){var n=0;['amount','date','merchant','claimant','purpose'].forEach(function(k){if(p.confidence[k]==='high')n+=2;else if(p.confidence[k]==='yellow')n+=1;});return n;}
+  function run(url){return window.Tesseract.recognize(url,'chi_tra+eng').then(function(res){return parseReceiptText(res.data&&res.data.text);});}
+  return run(dataUrl).then(function(first){
+    if(first.amount&&first.date&&first.merchant) return {parsed:first,dataUrl:dataUrl,rotation:0};
+    var best={parsed:first,dataUrl:dataUrl,rotation:0},chain=Promise.resolve();
+    [90,270,180].forEach(function(deg){chain=chain.then(function(){
+      if(best.parsed.amount&&best.parsed.date&&best.parsed.merchant)return null;
+      return rotateReceiptDataUrl(dataUrl,deg).then(function(url){return run(url).then(function(p){
+        if(score(p)>score(best.parsed))best={parsed:p,dataUrl:url,rotation:deg};});});});});
+    return chain.then(function(){return best;});
+  });
+}
+
+// ---- Claim 夾附件（2026-12-14 用戶要求）：相片／PDF／Word 都識別內容 ----
+// 純函數（可單元測試）：判斷附件類型。副檔名優先，冇副檔名先睇 mimeType。
+// 舊 Word .doc 唔支援（mammoth 只讀 .docx），回 null 由 UI 清楚報錯。
+function receiptAttachmentKind(file) {
+  var name = String((file && file.name) || file || '').toLowerCase();
+  var type = String((file && file.type) || '').toLowerCase();
+  if (/\.pdf$/.test(name)) return 'pdf';
+  if (/\.docx$/.test(name)) return 'docx';
+  if (/\.(jpg|jpeg|png|webp|gif|bmp|heic|heif)$/.test(name)) return 'image';
+  if (type === 'application/pdf') return 'pdf';
+  if (type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (type.indexOf('image/') === 0) return 'image';
+  return null;
+}
+// PDF 文字層夠唔夠用：非空白字元少過 20 當掃描 PDF，要逐頁 render 做 OCR。
+function receiptTextLayerInsufficient(text) {
+  return String(text || '').replace(/\s+/g, '').length < 20;
+}
+// 掃描 PDF 逐頁 OCR 上限 10 頁（手機逐頁 OCR 慢，超過講明只讀頭 10 頁）。
+function receiptPdfOcrPageCount(numPages) {
+  var n = Math.floor(Number(numPages) || 0);
+  if (n < 0) return 0;
+  return Math.min(n, 10);
+}
+function receiptAttachmentMime(kind, file) {
+  if (kind === 'pdf') return 'application/pdf';
+  if (kind === 'docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  return (file && file.type) || 'image/jpeg';
+}
+// 附件存檔檔名加月份前綴（已有就唔重複加），去掉路徑分隔符。
+function receiptAttachmentFileName(month, originalName) {
+  var name = String(originalName || 'receipt').replace(/[\\\/]/g, '_');
+  var prefix = String(month || '') + '_';
+  return name.indexOf(prefix) === 0 ? name : prefix + name;
+}
+
+// PDF 收據抽文字：先讀全部頁文字層；太少（掃描 PDF）就逐頁 render canvas
+// 逐頁 OCR（上限 10 頁），合併文字。回 {text, source, pages, ocrPages, truncated}
+function extractPdfReceiptText(file, onStatus) {
+  if (!window.pdfjsLib) return Promise.reject(new Error('PDF 讀取工具載入唔到，請重新整理再試'));
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+    'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+  return file.arrayBuffer().then(function (buf) {
+    return window.pdfjsLib.getDocument({ data: buf }).promise;
+  }).then(function (pdf) {
+    var pageTexts = [];
+    var chain = Promise.resolve();
+    for (var i = 1; i <= pdf.numPages; i++) {
+      (function (pageNo) {
+        chain = chain.then(function () {
+          return pdf.getPage(pageNo).then(function (page) {
+            return page.getTextContent();
+          }).then(function (tc) {
+            // 按 y 座標分行，同一行碎片用空格連，保留「總計 $500」成一行俾 parser
+            var lines = [], curY = null, cur = [];
+            (tc.items || []).forEach(function (it) {
+              var y = it.transform ? Math.round(it.transform[5]) : null;
+              if (curY !== null && y !== null && Math.abs(y - curY) > 2 && cur.length) {
+                lines.push(cur.join(' ')); cur = [];
+              }
+              if (y !== null) curY = y;
+              if (it.str) cur.push(it.str);
+            });
+            if (cur.length) lines.push(cur.join(' '));
+            pageTexts[pageNo - 1] = lines.join('\n');
+          });
+        });
+      })(i);
+    }
+    return chain.then(function () {
+      var text = pageTexts.join('\n');
+      if (!receiptTextLayerInsufficient(text)) {
+        return { text: text, source: 'pdf-text', pages: pdf.numPages, ocrPages: 0, truncated: false };
+      }
+      // 掃描 PDF：逐頁 render + OCR
+      if (!window.Tesseract) throw new Error('呢份係掃描 PDF，但 OCR 工具載入唔到，請重新整理再試');
+      var ocrPages = receiptPdfOcrPageCount(pdf.numPages);
+      var ocrTexts = [];
+      var ocrChain = Promise.resolve();
+      for (var p = 1; p <= ocrPages; p++) {
+        (function (pageNo) {
+          ocrChain = ocrChain.then(function () {
+            if (onStatus) onStatus('掃描 PDF 逐頁 OCR 緊：第 ' + pageNo + '／' + ocrPages + ' 頁…');
+            return pdf.getPage(pageNo).then(function (page) {
+              var base = page.getViewport({ scale: 1 });
+              var scale = Math.min(2, 1600 / Math.max(base.width, 1));
+              var viewport = page.getViewport({ scale: scale });
+              var canvas = document.createElement('canvas');
+              canvas.width = Math.round(viewport.width);
+              canvas.height = Math.round(viewport.height);
+              return page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise
+                .then(function () { return canvas.toDataURL('image/jpeg', 0.85); });
+            }).then(function (dataUrl) {
+              return window.Tesseract.recognize(dataUrl, 'chi_tra+eng');
+            }).then(function (res) {
+              ocrTexts[pageNo - 1] = (res && res.data && res.data.text) || '';
+            });
+          });
+        })(p);
+      }
+      return ocrChain.then(function () {
+        return { text: ocrTexts.join('\n'), source: 'pdf-ocr', pages: pdf.numPages,
+          ocrPages: ocrPages, truncated: pdf.numPages > ocrPages };
+      });
     });
+  });
+}
+
+// Word (.docx) 收據抽文字（mammoth，同合約自動讀取同一工具）
+function extractDocxReceiptText(file) {
+  if (!window.mammoth) return Promise.reject(new Error('Word 讀取工具載入唔到，請重新整理再試'));
+  return file.arrayBuffer().then(function (buf) {
+    return window.mammoth.extractRawText({ arrayBuffer: buf });
+  }).then(function (res) {
+    return { text: (res && res.value) || '', source: 'docx-text', pages: 1, ocrPages: 0, truncated: false };
   });
 }
 
@@ -3968,15 +4110,24 @@ function renderClaimsBody(res) {
         if (r.status === 'approved') {
           btns += ' <button type="button" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-xs rounded-lg" data-claim-pdf="' + esc(r.id) + '">生成報告 PDF 存 claim 夾</button>';
         }
+        var diffHtml='';
+        if (r.status==='submitted' || r.status==='approved') {
+          diffHtml=(data.records||[]).filter(function(x){return x.reportId===r.id && x.ocrOriginal;}).map(function(x){
+            var o=x.ocrOriginal, rows=[['Claim人',o.claimant,x.claimant],['日期',o.date,x.date],['銀碼',o.amount,x.amount],['商戶',o.merchant,x.merchant],['用途',o.purpose,x.description]];
+            return '<div class="mt-1 text-xs bg-slate-50 rounded-lg p-2">OCR原文 vs HR修改（'+esc(x.id)+'）'+
+              rows.map(function(row){var changed=String(row[1]==null?'':row[1])!==String(row[2]==null?'':row[2]);
+                return '<div class="'+(changed?'text-amber-700 font-medium':'text-slate-500')+'">'+row[0]+'：OCR「'+esc(row[1]==null?'（冇）':row[1])+'」→ HR「'+esc(row[2]==null?'':row[2])+'」'+(changed?'（已改）':'')+'</div>';}).join('')+
+              (o.flags&&o.flags.length?'<div class="text-rose-600">'+esc(o.flags.join('；'))+'</div>':'')+'</div>';}).join('');
+        }
         return '<p class="text-sm mt-2">' + esc(r.month) + '　' + esc(r.claimant) + '　' + money2(r.total) +
           '　<span class="font-medium">' + esc(statusText) + '</span>' +
           (r.approvedBy ? '（' + esc(r.approvedBy) + ' ' + esc(String(r.approvedAt || '').slice(0, 10)) + ' 批）' : '') +
-          (r.paidDate ? '　已付款 ' + esc(r.paidDate) : '') + btns + '</p>';
+          (r.paidDate ? '　已付款 ' + esc(r.paidDate) : '') + btns + '</p>' + diffHtml;
       }).join('') + '</div>';
   }
 
   if (claimsState.isHR) {
-    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold">新增 Claim（影相 OCR，全部欄位可改）</h3>' +
+    html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold">新增 Claim（影相／夾附件 OCR，全部欄位可改）</h3>' +
       '<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 text-sm">' +
       '<label>Claim人<select id="cl-claimant" class="mt-1 w-full px-2 py-1.5 border rounded-lg">' +
       CLAIMANTS.map(function (c) { return '<option>' + c + '</option>'; }).join('') + '</select></label>' +
@@ -3991,9 +4142,11 @@ function renderClaimsBody(res) {
       '<label>信用卡（邊張卡）<input type="text" id="cl-card" placeholder="信用卡先填" class="mt-1 w-full px-2 py-1.5 border rounded-lg"></label></div>' +
       '<div class="flex flex-wrap gap-2 mt-3 items-center">' +
       '<label class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-sm rounded-xl cursor-pointer">影／揀收據相<input type="file" id="cl-receipt" accept="image/*" capture="environment" class="hidden"></label>' +
+      '<label class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-sm rounded-xl cursor-pointer">夾附件（PDF／相片／Word）<input type="file" id="cl-attachment" accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,image/*,application/pdf" class="hidden"></label>' +
       '<button type="button" id="cl-save" class="px-4 py-2 bg-indigo-600 text-white text-sm rounded-xl">儲存記錄</button>' +
       '<button type="button" id="cl-cleaning" class="px-3 py-2 bg-slate-100 text-sm rounded-xl">加今月清潔費（Biki ' + money2(cleaningFee(month)) + '）</button>' +
-      '<span class="text-xs text-slate-500" id="cl-status"></span></div>' +
+      '<button type="button" id="cl-rotate" class="px-3 py-2 bg-slate-100 text-sm rounded-xl">旋轉90°重讀</button>' +
+      '<span class="text-xs text-slate-500" id="cl-status"></span></div><div id="cl-ocr-panel" class="mt-2 text-xs"></div>' +
       '<div class="flex flex-wrap gap-2 mt-4 items-center border-t pt-3">' +
       '<span class="text-sm font-medium">提交報告俾 Edward：</span>' +
       CLAIMANTS.map(function (c) {
@@ -4050,28 +4203,120 @@ function renderClaimsBody(res) {
 function bindClaimsEvents(month) {
   var status = function (t) { var el = $('cl-status'); if (el) el.textContent = t; };
   var receipt = $('cl-receipt');
+  function applyOcr(result) {
+    // result.dataUrl／rotation 只相片有；PDF／Word 附件冇，照出信心燈同候選
+    var parsed = result.parsed; claimsState.ocr = parsed;
+    claimsState.receiptDataUrl = result.dataUrl || null;
+    if (parsed.claimant) $('cl-claimant').value = parsed.claimant;
+    if (parsed.amount) $('cl-amount').value = parsed.amount;
+    if (parsed.date) $('cl-date').value = parsed.date;
+    if (parsed.merchant) $('cl-merchant').value = parsed.merchant;
+    if (parsed.category) $('cl-category').value = parsed.category;
+    if (parsed.purpose) $('cl-desc').value = parsed.purpose;
+    var lamp = { high: '🟢', yellow: '🟡', red: '🔴' };
+    var panel = $('cl-ocr-panel');
+    if (panel) panel.innerHTML =
+      '<div>OCR信心：銀碼' + lamp[parsed.confidence.amount] + ' 日期' + lamp[parsed.confidence.date] +
+      ' 商戶' + lamp[parsed.confidence.merchant] + ' Claim人' + lamp[parsed.confidence.claimant] +
+      ' 用途' + lamp[parsed.confidence.purpose] + (result.rotation ? '（已自動旋轉' + result.rotation + '°）' : '') + '</div>' +
+      (result.sourceLabel ? '<div class="mt-1 text-slate-600">來源：' + esc(result.sourceLabel) + '</div>' : '') +
+      (result.note ? '<div class="mt-1 text-amber-700">' + esc(result.note) + '</div>' : '') +
+      (parsed.amountCandidates.length ? '<div class="mt-1">銀碼候選：' + parsed.amountCandidates.map(function (c) {
+        return '<button type="button" class="px-2 py-0.5 bg-slate-100 rounded" data-amt-cand="' + c.value + '">$' + c.value + '（' + esc(c.label) + '）</button>';
+      }).join(' ') + '</div>' : '') +
+      (parsed.flags.length ? '<div class="text-rose-600 mt-1">' + esc(parsed.flags.join('；')) + '</div>' : '') +
+      (parsed.handwrittenConflict ? '<label class="block mt-1 text-rose-700"><input type="checkbox" id="cl-handwritten-ok"> 我已核對手寫/大寫金額衝突，照現填銀碼儲存</label>' : '');
+    document.querySelectorAll('[data-amt-cand]').forEach(function (b) {
+      b.addEventListener('click', function () { $('cl-amount').value = b.getAttribute('data-amt-cand'); });
+    });
+    status('已讀取，請逐格核對修改先儲存。');
+  }
+  function uploadAndOcr(dataUrl, fileName) {
+    return api('claims', { op: 'uploadReceipt', fileName: fileName, mimeType: 'image/jpeg', contentBase64: dataUrl.split(',')[1] })
+      .then(function (res) { claimsState.receiptFileId = res.fileId; })
+      .then(function () {
+        if (!window.Tesseract) { status('收據已上傳（已剝EXIF），OCR工具未載入，請人手填。'); return null; }
+        return ocrReceiptDataUrl(dataUrl);
+      }).then(function (result) {
+        if (!result) return;
+        if (result.dataUrl !== dataUrl) { // 自動旋正後以正向版覆蓋上載
+          return api('claims', { op: 'uploadReceipt', fileName: fileName, mimeType: 'image/jpeg', contentBase64: result.dataUrl.split(',')[1] })
+            .then(function (res) { claimsState.receiptFileId = res.fileId; applyOcr(result); });
+        }
+        applyOcr(result);
+      });
+  }
   if (receipt) receipt.addEventListener('change', function () {
     var f = receipt.files && receipt.files[0];
+    receipt.value = '';
     if (!f) return;
-    status('讀收據緊…（手寫可能讀唔準，讀完逐格改）');
+    claimsState.receiptKind = 'image';
+    status('讀收據緊…（自動轉正方向；手寫可能讀唔準，讀完逐格改）');
     normalizeReceiptImage(f).then(function (dataUrl) {
       claimsState.receiptDataUrl = dataUrl;
-      var b64 = dataUrl.split(',')[1];
-      return api('claims', { op: 'uploadReceipt', fileName: month + '_' + f.name, mimeType: 'image/jpeg', contentBase64: b64 })
-        .then(function (res) { claimsState.receiptFileId = res.fileId; });
-    }).then(function () {
-      if (!window.Tesseract) { status('收據已上傳，OCR工具未載入，請人手填。'); return null; }
-      return window.Tesseract.recognize(f, 'chi_tra+eng');
-    }).then(function (res) {
-      if (!res) return;
-      var parsed = parseReceiptText(res.data && res.data.text);
-      if (parsed.amount) $('cl-amount').value = parsed.amount;
-      if (parsed.date) $('cl-date').value = parsed.date;
-      if (parsed.merchant) $('cl-merchant').value = parsed.merchant;
-      if (parsed.category) $('cl-category').value = parsed.category;
-      if (parsed.purpose && !$('cl-desc').value) $('cl-desc').value = parsed.purpose;
-      status('已讀取，請逐格核對修改先儲存。');
+      return uploadAndOcr(dataUrl, month + '_' + f.name.replace(/\.[^.]+$/, '') + '.jpg');
     }).catch(function (e) { status('讀取失敗：' + e.message + '，請人手填。'); });
+  });
+  // 夾附件：相片同影相一樣；PDF／Word 先上載原檔存檔，再抽文字識別填欄。
+  // receiptFileId 指向附件原檔（PDF／Word）或正向相，儲存記錄照用。
+  var attachment = $('cl-attachment');
+  if (attachment) attachment.addEventListener('change', function () {
+    var f = attachment.files && attachment.files[0];
+    attachment.value = '';
+    if (!f) return;
+    var kind = receiptAttachmentKind(f);
+    if (!kind) {
+      status('唔支援呢種檔案（' + f.name + '）。只支援 PDF／相片（JPG、PNG、WebP）／Word (.docx)；舊 Word (.doc) 請另存做 .docx 或 PDF 再夾。');
+      return;
+    }
+    claimsState.receiptKind = kind;
+    claimsState.receiptFileId = null; claimsState.receiptDataUrl = null; claimsState.ocr = null;
+    if (kind === 'image') {
+      status('讀附件相片緊…（自動轉正方向；手寫可能讀唔準，讀完逐格改）');
+      normalizeReceiptImage(f).then(function (dataUrl) {
+        claimsState.receiptDataUrl = dataUrl;
+        return uploadAndOcr(dataUrl, month + '_' + f.name.replace(/\.[^.]+$/, '') + '.jpg');
+      }).catch(function (e) { status('附件相片讀取失敗：' + e.message + '，請人手填。'); });
+      return;
+    }
+    status('上載附件原檔存檔緊…');
+    readFileAsBase64(f).then(function (base64) {
+      return api('claims', { op: 'uploadReceipt',
+        fileName: receiptAttachmentFileName(month, f.name),
+        mimeType: receiptAttachmentMime(kind, f), contentBase64: base64 });
+    }).then(function (res) {
+      claimsState.receiptFileId = res.fileId;
+      status(kind === 'pdf' ? '附件已存檔，讀 PDF 內容緊…' : '附件已存檔，讀 Word 內容緊…');
+      return kind === 'pdf' ? extractPdfReceiptText(f, status) : extractDocxReceiptText(f);
+    }).then(function (extracted) {
+      var sourceLabel = { 'pdf-text': 'PDF 附件（文字層）',
+        'pdf-ocr': 'PDF 附件（掃描檔，逐頁 OCR ' + extracted.ocrPages + ' 頁）',
+        'docx-text': 'Word 附件（.docx 文字）' }[extracted.source] || '附件';
+      var note = extracted.truncated
+        ? '呢份 PDF 有 ' + extracted.pages + ' 頁，OCR 只讀頭 ' + extracted.ocrPages + ' 頁，其餘頁請人手核對。' : '';
+      if (receiptTextLayerInsufficient(extracted.text)) {
+        note = (note ? note + ' ' : '') + '附件抽唔到足夠文字，請逐格人手填。';
+      }
+      applyOcr({ parsed: parseReceiptText(extracted.text), dataUrl: null, rotation: 0,
+        sourceLabel: sourceLabel, note: note });
+    }).catch(function (e) {
+      status(claimsState.receiptFileId
+        ? '附件已上載存檔，但內容讀取失敗：' + e.message + '。請人手填欄位後儲存。'
+        : '附件上載失敗：' + e.message + '，請再夾一次或人手填。');
+    });
+  });
+  var rotateBtn = $('cl-rotate');
+  if (rotateBtn) rotateBtn.addEventListener('click', function () {
+    if (!claimsState.receiptDataUrl) {
+      status(claimsState.receiptKind === 'pdf' || claimsState.receiptKind === 'docx'
+        ? '旋轉只適用相片；PDF／Word 附件唔使旋轉，欄位唔啱直接改。'
+        : '未有收據相，先影相或夾附件。');
+      return;
+    }
+    status('旋轉90°重讀緊…');
+    rotateReceiptDataUrl(claimsState.receiptDataUrl, 90).then(function (url) {
+      return uploadAndOcr(url, month + '_receipt-rotated.jpg');
+    }).catch(function (e) { status('旋轉失敗：' + e.message); });
   });
   var save = $('cl-save');
   if (save) save.addEventListener('click', function () {
@@ -4079,12 +4324,20 @@ function bindClaimsEvents(month) {
       claimant: $('cl-claimant').value, date: $('cl-date').value, category: $('cl-category').value,
       amount: Number($('cl-amount').value), merchant: $('cl-merchant').value,
       description: $('cl-desc').value, type: $('cl-type').value, card: $('cl-card').value,
-      receiptFileId: claimsState.receiptFileId, status: '草稿', flags: []
+      receiptFileId: claimsState.receiptFileId, status: '草稿', flags: claimsState.ocr ? claimsState.ocr.flags : [],
+      ocrOriginal: claimsState.ocr ? { claimant: claimsState.ocr.claimant, date: claimsState.ocr.date,
+        amount: claimsState.ocr.amount, merchant: claimsState.ocr.merchant, purpose: claimsState.ocr.purpose,
+        confidence: claimsState.ocr.confidence, flags: claimsState.ocr.flags,
+        handwrittenConflict: claimsState.ocr.handwrittenConflict,
+        handwrittenConfirmed: !!($('cl-handwritten-ok') && $('cl-handwritten-ok').checked) } : null
     };
+    if (claimsState.ocr && claimsState.ocr.handwrittenConflict && !rec.ocrOriginal.handwrittenConfirmed) {
+      status('🔴 手寫/大寫金額衝突未核對，唔儲存得。核對後勾選確認先。'); return;
+    }
     var problems = claimProblems(rec, claimsState.data.records);
     api('claims', { op: 'saveRecord', record: rec }).then(function () {
       status(problems.length ? '已儲存，但有問題：' + problems.join('；') : '已儲存。');
-      claimsState.receiptFileId = null; claimsState.receiptDataUrl = null;
+      claimsState.receiptFileId = null; claimsState.receiptDataUrl = null; claimsState.receiptKind = null; claimsState.ocr = null;
       renderClaims();
     }).catch(function (e) { status('儲存失敗：' + e.message); });
   });
