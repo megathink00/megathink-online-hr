@@ -761,6 +761,196 @@ function renderDashboardUploadBar() {
   refreshIcons();
 }
 
+
+// ---- 核對警示處理 UI（總覽＋核對中心共用，HR 專用）----
+function issueActionLabel(it) {
+  if (it.type === 'missing-rule') return '加返規則';
+  if (it.type === 'unknown-lesson') return '澄清';
+  return '已處理／備註';
+}
+function issueFormHtml(it) {
+  var id = esc(it.id);
+  var html = '<div class="issue-form mt-2 bg-white border border-slate-200 rounded-lg p-3 space-y-2" data-issue-form="' + id + '" hidden>';
+  if (it.type === 'missing-rule') {
+    var rules = it.suggestedRules || [];
+    if (!rules.length) html += '<p class="text-xs text-rose-700">搵唔到可預填嘅課程行，請去「導師合約與分成」按合約加規則，之後返嚟標記已處理。</p>';
+    rules.forEach(function (r, i) {
+      html += '<div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs" data-rule-row>' +
+        '<label>課程<input data-r="course" value="' + esc(r.course) + '" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label>' +
+        '<label>每堂學費<input data-r="fee" type="number" min="0" value="' + esc(r.feePerLesson != null ? r.feePerLesson : '') + '" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label>' +
+        '<label>套票堂數<input data-r="pkg" type="number" min="1" value="' + esc(r.packageLessons != null ? r.packageLessons : '') + '" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label>' +
+        '<label>分成 %<input data-r="split" type="number" min="1" max="100" value="' + esc(Math.round((r.fixedSplit || 0.6) * 100)) + '" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label>' +
+        (r.existingRuleId != null ? '<span class="text-emerald-700">規則已入檔（appRuleId ' + esc(r.existingRuleId) + '），確認後重計清除警示。</span>' : '') +
+        '<input type="hidden" data-r="existing" value="' + esc(r.existingRuleId != null ? r.existingRuleId : '') + '"></div>';
+    });
+  } else if (it.type === 'unknown-lesson') {
+    var d = it.detail || {};
+    html += '<p class="text-xs text-slate-600">嗰行資料：' + esc(d.source || 'TP Student') +
+      (d.row ? ' 第 ' + esc(d.row) + ' 行' : '') + (d.when ? '（' + esc(d.when) + '）' : '') +
+      (d.event ? '，Event=' + esc(d.event) : '') + '，老師 ' + esc(it.tutorName || '') + '。而家已排除唔計。</p>' +
+      '<div class="flex flex-wrap gap-4 text-xs">' +
+      '<label class="inline-flex items-center gap-1.5"><input type="radio" name="clarify-count-' + id + '" value="no" checked> 唔計（維持排除）</label>' +
+      '<label class="inline-flex items-center gap-1.5"><input type="radio" name="clarify-count-' + id + '" value="yes"> 計呢堂</label></div>' +
+      '<div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">' +
+      '<label>科目／課程名<input data-c="course" placeholder="計先要填全名" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label>' +
+      '<label>每堂學費<input data-c="fee" type="number" min="0" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label>' +
+      '<label>套票堂數<input data-c="pkg" type="number" min="1" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label>' +
+      '<label>分成 %<input data-c="split" type="number" min="1" max="100" value="60" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label></div>';
+  }
+  html += '<label class="block text-xs">備註<input data-issue-note placeholder="處理決定／原因（會留記錄）" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg"></label>' +
+    '<div class="flex items-center gap-2"><button type="button" data-issue-submit="' + id + '" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg">確認儲存</button>' +
+    '<span class="text-xs text-rose-600" data-issue-status></span></div></div>';
+  return html;
+}
+function issueItemHtml(it, isHr, locked) {
+  var isRed = (it.level || 'yellow') === 'red';
+  var resolved = it.status === 'resolved';
+  var html = '<div class="px-3 py-2 rounded-lg ' + (resolved ? 'bg-emerald-50 text-emerald-900 border border-emerald-200' : (isRed ? 'bg-rose-50 text-rose-800 border border-rose-200' : 'bg-amber-50 text-amber-800 border border-amber-200')) + '">' +
+    '<div class="flex flex-wrap items-center justify-between gap-2"><span>' +
+    '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full ' + (resolved ? 'bg-emerald-100 text-emerald-700' : (isRed ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700')) + '">' + (resolved ? '已處理' : (isRed ? '紅燈' : '黃燈')) + '</span> ' +
+    esc(it.message || '') + (it.tutorName ? '（' + esc(it.tutorName) + '）' : '') + '</span>';
+  if (isHr && !resolved && !locked) {
+    html += '<button type="button" data-issue-toggle="' + esc(it.id) + '" class="px-3 py-1.5 bg-white border border-slate-300 hover:border-indigo-500 text-slate-800 text-xs font-medium rounded-lg shrink-0">' + issueActionLabel(it) + '</button>';
+  } else if (locked && !resolved) {
+    html += '<span class="text-[11px] text-slate-500">月份已鎖定，要改先解鎖</span>';
+  }
+  html += '</div>';
+  if (resolved && it.resolution) {
+    html += '<p class="text-[11px] mt-1 text-emerald-700">處理：' + esc(it.resolution.action || '') +
+      (it.resolution.note ? '；' + esc(it.resolution.note) : '') +
+      '（' + esc(it.resolution.by || '') + ' ' + esc(String(it.resolution.at || '').slice(0, 10)) + '）</p>';
+  }
+  if (isHr && !resolved && !locked) html += issueFormHtml(it);
+  return html + '</div>';
+}
+function bindIssueActions(sec, data, rerender) {
+  if (!sec || session.role !== 'HR') return;
+  sec.querySelectorAll('[data-issue-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var form = sec.querySelector('[data-issue-form="' + btn.getAttribute('data-issue-toggle') + '"]');
+      if (form) form.hidden = !form.hidden;
+    });
+  });
+  sec.querySelectorAll('[data-issue-submit]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-issue-submit');
+      var it = (data.issues || []).filter(function (x) { return x.id === id; })[0];
+      var form = sec.querySelector('[data-issue-form="' + id + '"]');
+      var status = form.querySelector('[data-issue-status]');
+      var note = form.querySelector('[data-issue-note]').value.trim();
+      var payload = { month: data.month, issueId: id, note: note };
+      if (it.type === 'missing-rule') {
+        payload.action = 'add-rule';
+        payload.rules = [];
+        form.querySelectorAll('[data-rule-row]').forEach(function (row) {
+          var existing = row.querySelector('[data-r="existing"]').value;
+          payload.rules.push({
+            tutor: it.tutorName,
+            course: row.querySelector('[data-r="course"]').value.trim(),
+            feePerLesson: Number(row.querySelector('[data-r="fee"]').value) || null,
+            packageLessons: Number(row.querySelector('[data-r="pkg"]').value) || null,
+            fixedSplit: Number(row.querySelector('[data-r="split"]').value) / 100,
+            existingRuleId: existing === '' ? null : Number(existing)
+          });
+        });
+        if (!payload.rules.length) { status.textContent = '冇可儲存嘅規則。'; return; }
+      } else if (it.type === 'unknown-lesson') {
+        var count = form.querySelector('input[name="clarify-count-' + id + '"]:checked').value === 'yes';
+        payload.action = 'clarify';
+        payload.decision = { count: count,
+          course: form.querySelector('[data-c="course"]').value.trim(),
+          subject: form.querySelector('[data-c="course"]').value.trim(),
+          feePerLesson: Number(form.querySelector('[data-c="fee"]').value) || null,
+          packageLessons: Number(form.querySelector('[data-c="pkg"]').value) || null,
+          fixedSplit: Number(form.querySelector('[data-c="split"]').value) / 100 };
+        if (count && (!payload.decision.course || !payload.decision.feePerLesson)) {
+          status.textContent = '計呢堂要填課程名同每堂學費，唔可以估。'; return;
+        }
+      } else {
+        payload.action = 'mark-resolved';
+      }
+      btn.disabled = true; status.textContent = '儲存緊…';
+      api('resolveIssue', payload).then(function (res) {
+        showToast('警示已處理，全月總數 ' + money(res.grandTotal) + '。');
+        loadMonthData(data.month, true).then(rerender);
+      }).catch(function (e) {
+        btn.disabled = false; status.textContent = '儲存失敗：' + e.message;
+      });
+    });
+  });
+}
+
+
+// ---- 成套優化試行：流程條＋統一問題中心（2026-11 先試）----
+function workflowHtml(data) {
+  var wf = data.workflow;
+  if (!wf || !wf.steps) return '';
+  var html = '<div class="mt-3 flex flex-wrap items-center gap-1.5 text-xs">';
+  wf.steps.forEach(function (st, i) {
+    if (i) html += '<span class="text-slate-300">→</span>';
+    html += '<span title="' + esc(st.detail || '') + '" class="px-2.5 py-1 rounded-full font-medium ' +
+      (st.done ? 'bg-emerald-100 text-emerald-800' : (wf.currentStep === st.key ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500')) + '">' +
+      (st.done ? '✓ ' : '') + esc(st.label) + '</span>';
+  });
+  html += '</div>';
+  var cur = wf.steps.filter(function (st) { return st.key === wf.currentStep; })[0];
+  if (cur && cur.detail) html += '<p class="text-xs text-amber-700 mt-1.5">' + esc(cur.detail) + '</p>';
+  return html;
+}
+function issueCenterHtml(data, isHr) {
+  var center = data.issueCenter;
+  if (!center || !center.items) return '';
+  var others = center.items.filter(function (i) { return i.source !== 'payroll'; });
+  var html = '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<h3 class="text-sm font-bold text-slate-900">統一問題中心（試行）</h3>' +
+    '<p class="text-xs text-slate-500 mt-1">計糧／Claim／合約問題同一清單：共 ' + fmt(center.counts.total) +
+    ' 項，未處理 ' + fmt(center.counts.open) + ' 項（紅 ' + fmt(center.counts.red) + '／黃 ' + fmt(center.counts.yellow) +
+    '），已處理 ' + fmt(center.counts.resolved) + ' 項。每項都有處理動作，決定會留記錄。</p>';
+  if (!others.length) html += '<p class="text-xs text-emerald-700 mt-2">Claim／合約暫時冇未處理問題。</p>';
+  html += '<div class="mt-3 space-y-1 text-xs">';
+  others.forEach(function (it) {
+    var resolved = it.status === 'resolved';
+    html += '<div class="px-3 py-2 rounded-lg ' + (resolved ? 'bg-emerald-50 text-emerald-900 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200') + '">' +
+      '<div class="flex flex-wrap items-center justify-between gap-2"><span>' +
+      '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-white/70">' + esc(it.id) + '</span> ' +
+      '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-white/70">' + esc(it.source === 'claim' ? 'Claim' : '合約') + '</span> ' +
+      esc(it.message || '') + (it.person ? '（' + esc(it.person) + '）' : '') +
+      (it.impactAmount != null ? ' · 影響 ' + money2(it.impactAmount) : '') +
+      ' · ' + esc(it.statusLabel || '') + '</span>';
+    if (isHr && !resolved) {
+      if (it.action && it.action.tab) {
+        html += '<button type="button" data-center-goto="' + esc(it.action.tab) + '" class="px-3 py-1.5 bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-lg shrink-0">' + esc(it.action.label) + '</button>';
+      } else {
+        html += '<button type="button" data-center-resolve="' + esc(it.id) + '" class="px-3 py-1.5 bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-lg shrink-0">' + esc(it.action.label) + '</button>';
+      }
+    }
+    html += '</div>';
+    if (resolved && it.resolution) {
+      html += '<p class="text-[11px] mt-1 text-emerald-700">處理：' + esc(it.resolution.note || it.resolution.action || '') +
+        '（' + esc(it.resolution.by || '') + ' ' + esc(String(it.resolution.at || '').slice(0, 10)) + '）</p>';
+    }
+    html += '</div>';
+  });
+  html += '</div></div>';
+  return html;
+}
+function bindIssueCenter(sec, data) {
+  if (!sec) return;
+  sec.querySelectorAll('[data-center-goto]').forEach(function (btn) {
+    btn.addEventListener('click', function () { switchTab(btn.getAttribute('data-center-goto')); });
+  });
+  sec.querySelectorAll('[data-center-resolve]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var note = prompt('處理備註（會留記錄，邊個幾時點解）：', '');
+      if (note == null) return;
+      btn.disabled = true;
+      api('resolveCenterIssue', { month: data.month, issueId: btn.getAttribute('data-center-resolve'), note: note })
+        .then(function () { loadMonthData(data.month, true).then(renderDashboardBody); })
+        .catch(function (e) { btn.disabled = false; alert('儲存失敗：' + e.message); });
+    });
+  });
+}
+
 function renderDashboardBody(data) {
   var sec = tabEl('dashboard');
   if (!sec) return;
@@ -789,14 +979,13 @@ function renderDashboardBody(data) {
     (yellowCount ? '　<span class="badge warn">黃燈 ' + fmt(yellowCount) + ' 項</span>' : '') + '</p></div>';
   html += '</div>';
   if (data.issues && data.issues.length) {
-    html += '<ul class="mt-3 space-y-1 text-xs">';
-    data.issues.forEach(function (it) {
-      html += '<li class="px-3 py-2 rounded-lg ' + ((it.level || 'yellow') === 'red' ? 'bg-rose-50 text-rose-800 border border-rose-200' : 'bg-amber-50 text-amber-800 border border-amber-200') + '">' +
-        esc(it.message || '') + (it.tutorName ? '（' + esc(it.tutorName) + '）' : '') + '</li>';
-    });
-    html += '</ul>';
+    html += '<div class="mt-3 space-y-1 text-xs">';
+    data.issues.forEach(function (it) { html += issueItemHtml(it, isHr, locked); });
+    html += '</div>';
   }
+  html += workflowHtml(data);
   html += '</div>';
+  html += issueCenterHtml(data, isHr);
 
   // KPI Cards
   html += '<div class="grid grid-cols-2 lg:grid-cols-4 gap-4">';
@@ -877,7 +1066,7 @@ function renderDashboardBody(data) {
       '<button type="button" id="calc-apply" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">重計並寫入</button> ' +
       (locked
         ? '<button type="button" id="month-unlock" class="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-sm font-medium rounded-xl transition">重開月份（解鎖）</button>'
-        : '<button type="button" id="month-lock" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-xl transition">完成計糧（鎖定）</button>') +
+        : '<button type="button" id="month-lock" ' + (data.workflow && !data.workflow.canLock ? 'disabled title="問題未清零唔可以鎖定" class="px-3.5 py-2 bg-slate-300 text-slate-500 text-sm font-medium rounded-xl cursor-not-allowed"' : 'class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-xl transition"') + '>完成計糧（鎖定）</button>') +
       '</div><div id="calc-result" class="text-sm text-slate-600 mt-3"></div></div>';
 
     html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold text-slate-900 mb-2">HR 計數明細（只限 HR，董事睇唔到）</h3>' +
@@ -889,6 +1078,8 @@ function renderDashboardBody(data) {
   }
 
   sec.innerHTML = html;
+  bindIssueActions(sec, data, renderDashboardBody);
+  bindIssueCenter(sec, data);
   renderDashboardUploadBar();
 
   sec.querySelectorAll('tr[data-open-payslip]').forEach(function (tr) {
@@ -947,10 +1138,10 @@ function renderDashboardBody(data) {
   refreshIcons();
 }
 
-function runCalc(month, preview) {
+function runCalc(month, preview, confirmDiff) {
   var res = $('calc-result');
   if (res) res.textContent = preview ? '預覽緊…' : '重計緊…';
-  api('calcMonth', { month: month, preview: preview }).then(function (data) {
+  api('calcMonth', { month: month, preview: preview, confirmDiff: !!confirmDiff }).then(function (data) {
     var html = '';
     if (preview) {
       html += '<p>預覽：舊全月 ' + money(data.oldGrandTotal) + ' → 新全月 ' + money(data.newGrandTotal) + '。' + esc(data.annualNote || '') + '</p>';
@@ -973,6 +1164,15 @@ function runCalc(month, preview) {
     if (res) res.innerHTML = html;
     if (!preview) loadMonthData(month, true).then(renderDashboardBody);
   }).catch(function (e) {
+    if (e.code === 'diff-confirm-required' && e.data) {
+      var msg = '重計有銀碼差異：全月 ' + money(e.data.oldGrandTotal) + ' → ' + money(e.data.newGrandTotal) + '。\n' +
+        (e.data.diffs || []).filter(function (d) { return d.diff; }).map(function (d) {
+          return d.tutor + '：' + money(d.oldTotal) + ' → ' + money(d.newTotal) + '（差 ' + money(d.diff) + '）';
+        }).join('\n') + '\n\n確認寫入？';
+      if (confirm(msg)) { runCalc(month, false, true); return; }
+      if (res) res.textContent = '已取消寫入，總數不變。';
+      return;
+    }
     if (res) res.innerHTML = viewError(e.message);
   });
 }
@@ -1133,7 +1333,11 @@ function renderAuditBody(data) {
   html += '</div></div>';
 
   // Alerts list
-  var filtered = issues.filter(function (a) { return state.auditFilter === 'all' || (a.level || 'yellow') === state.auditFilter; });
+  var filtered = issues.filter(function (a) {
+    if (state.auditFilter === 'open') return a.status !== 'resolved';
+    if (state.auditFilter === 'resolved') return a.status === 'resolved';
+    return state.auditFilter === 'all' || (a.level || 'yellow') === state.auditFilter;
+  });
   html += '<div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">' +
     '<div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">' +
     '<h3 class="text-sm font-bold text-slate-900">異常及需覆核項目明細</h3>' +
@@ -1141,17 +1345,14 @@ function renderAuditBody(data) {
     '<button type="button" data-audit-filter="all" class="audit-filter-btn px-2.5 py-1 rounded-lg font-medium ' + (state.auditFilter === 'all' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600') + '">全部</button>' +
     '<button type="button" data-audit-filter="red" class="audit-filter-btn px-2.5 py-1 rounded-lg font-medium ' + (state.auditFilter === 'red' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600') + '">紅燈阻擋</button>' +
     '<button type="button" data-audit-filter="yellow" class="audit-filter-btn px-2.5 py-1 rounded-lg font-medium ' + (state.auditFilter === 'yellow' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600') + '">黃燈提醒</button>' +
+    '<button type="button" data-audit-filter="open" class="audit-filter-btn px-2.5 py-1 rounded-lg font-medium ' + (state.auditFilter === 'open' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600') + '">未處理</button>' +
+    '<button type="button" data-audit-filter="resolved" class="audit-filter-btn px-2.5 py-1 rounded-lg font-medium ' + (state.auditFilter === 'resolved' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600') + '">已處理</button>' +
     '</div></div><div class="divide-y divide-slate-100">';
   if (!filtered.length) {
     html += '<div class="p-8 text-center text-sm text-emerald-600 font-medium">全部核對通過！Trial Class、Availability 與 IT Support 已自動排除，可以安心出糧單。</div>';
   } else {
     filtered.forEach(function (a) {
-      var isRed = (a.level || 'yellow') === 'red';
-      html += '<div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">' +
-        '<div class="space-y-1"><div class="flex items-center gap-2">' +
-        (isRed ? '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-rose-100 text-rose-700">紅燈</span>' : '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-700">黃燈</span>') +
-        '<span class="text-xs font-bold text-slate-900">' + esc(a.tutorName || '') + '</span></div>' +
-        '<p class="text-xs text-slate-500">' + esc(a.message || '') + '</p></div></div>';
+      html += '<div class="p-4 text-xs">' + issueItemHtml(a, session.role === 'HR', !!data.locked) + '</div>';
     });
   }
   html += '</div></div>';
@@ -1194,9 +1395,10 @@ function renderAuditBody(data) {
     });
   });
   html += '</tbody></table></div>';
-  html += '<p class="px-5 py-3 text-xs text-slate-500">呢頁係唯讀核對。要改數，請去「總覽與匯入」用「計糧預覽／重計並寫入」，或者重新上傳報表；所有改動會寫入改數紀錄。</p></div>';
+  html += '<p class="px-5 py-3 text-xs text-slate-500">警示可以喺上面直接處理；要改其他數，請去「總覽與匯入」用「計糧預覽／重計並寫入」，或者重新上傳報表；所有改動會寫入改數紀錄。</p></div>';
 
   sec.innerHTML = html;
+  bindIssueActions(sec, data, renderAuditBody);
   sec.querySelectorAll('.audit-filter-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
       state.auditFilter = btn.getAttribute('data-audit-filter');
@@ -1384,8 +1586,18 @@ function saveNewTeacher() {
     fixedMonthlyFrom: ($('nt-fixedfrom') ? $('nt-fixedfrom').value : '') || null,
     notes: ($('nt-notes').value || '').trim()
   };
-  if (st) st.textContent = '新增老師緊…';
-  api('upsertTeacher', { teacher: teacher }).then(function (res) {
+  if (st) st.textContent = '完整性檢查緊…';
+  api('completenessCheck', { teacher: Object.assign({}, teacher, { subjects: teacher.subjects ? teacher.subjects.split(/[,、，]/) : [] }),
+    private: { bankAccountName: $('nt-bankname').value, bankAccountNumber: $('nt-bankno').value } })
+  .then(function (chk) {
+    if (!chk.complete && !confirm('資料未齊，缺：' + chk.missing.join('、') + '。\n照儲存？之後要喺問題中心跟進補返。')) {
+      if (st) st.textContent = '已取消，請補齊再儲存。缺：' + chk.missing.join('、');
+      return null;
+    }
+    if (st) st.textContent = '新增老師緊…';
+    return api('upsertTeacher', { teacher: teacher });
+  }).then(function (res) {
+    if (!res) return;
     var t = res.teacher;
     var fields = {};
     [['bankAccountName', 'nt-bankname'], ['bankAccountNumber', 'nt-bankno'],
@@ -1870,8 +2082,17 @@ function saveRuleModal() {
   if (method === 'progressive') rule.tiers = [{ upTo: 15, split: 0.5 }, { upTo: 35, split: 0.55 }, { upTo: null, split: 0.6 }];
   if (method === 'fixed-amount') rule.fixedAmount = value;
   if (method === 'hourly') rule.hourlyRate = value;
-  if (st) st.textContent = '寫入規則檔緊…';
-  api('upsertRule', { rule: rule }).then(function (res) {
+  if (st) st.textContent = '完整性檢查緊…';
+  api('completenessCheck', { rule: rule }).then(function (chk) {
+    if (chk.duplicate) { if (st) st.textContent = chk.duplicate.message; return null; }
+    if (!chk.complete && !confirm('規則資料未齊，缺：' + chk.missing.join('、') + '。\n照寫入？')) {
+      if (st) st.textContent = '已取消，缺：' + chk.missing.join('、');
+      return null;
+    }
+    if (st) st.textContent = '寫入規則檔緊…';
+    return api('upsertRule', { rule: rule });
+  }).then(function (res) {
+    if (!res) return;
     showToast('已寫入規則檔：' + course + ' × ' + t.payslipName + '（appRuleId ' + res.appRuleId + '）。');
     closeRuleModal();
   }).catch(function (e) {
