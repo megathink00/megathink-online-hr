@@ -4672,6 +4672,64 @@ function claimAnnualSummary(records, year) {
   return { year: String(year), total: Math.round(total * 100) / 100,
     byClaimant: roundObj(byClaimant), byCategory: roundObj(byCategory), byMonth: roundObj(byMonth) };
 }
+// 年度 Claim 總覽版面：標題+總額、每位卡片、類別佔比條、逐月格仔（1-12月順序）
+function claimAnnualHtml(annual, annualYear, recYears) {
+  function pct(v) { return annual.total > 0 ? Math.round(v / annual.total * 1000) / 10 : 0; }
+  var maxMonth = 0;
+  for (var i = 1; i <= 12; i++) {
+    var k = String(i).padStart(2, '0');
+    if ((annual.byMonth[k] || 0) > maxMonth) maxMonth = annual.byMonth[k] || 0;
+  }
+  var cats = Object.keys(annual.byCategory).sort(function (a, b) {
+    return (annual.byCategory[b] || 0) - (annual.byCategory[a] || 0);
+  });
+  var html = '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
+    '<div class="flex flex-wrap gap-3 items-end justify-between">' +
+    '<div class="flex flex-wrap gap-2 items-center"><h3 class="text-base font-bold">年度 Claim 總覽</h3>' +
+    '<select id="cl-annual-year" class="px-2 py-1.5 border rounded-lg text-sm">' +
+    recYears.map(function (y) { return '<option value="' + y + '"' + (annualYear === y ? ' selected' : '') + '>' + y + '年</option>'; }).join('') +
+    '</select></div>' +
+    '<div class="text-right"><div class="text-xs text-slate-500">全年總額</div>' +
+    '<div class="text-2xl font-bold tabular-nums">' + money2(annual.total) + '</div></div></div>';
+
+  html += '<h4 class="text-xs font-bold text-slate-500 mt-5 mb-2">每位 Claim 人</h4>' +
+    '<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">' +
+    CLAIMANTS.map(function (c) {
+      var v = annual.byClaimant[c] || 0;
+      return '<div class="bg-slate-50 rounded-xl border border-slate-200 p-3 min-w-0">' +
+        '<div class="text-xs text-slate-500 truncate">' + esc(c) + '</div>' +
+        '<div class="text-lg font-bold tabular-nums truncate' + (v ? '' : ' text-slate-400') + '">' + money2(v) + '</div>' +
+        '<div class="text-xs text-slate-400 tabular-nums">佔 ' + pct(v) + '%</div></div>';
+    }).join('') + '</div>';
+
+  html += '<h4 class="text-xs font-bold text-slate-500 mt-5 mb-2">類別分佈</h4>' +
+    (cats.length
+      ? '<div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-3">' + cats.map(function (c) {
+          var v = annual.byCategory[c] || 0;
+          return '<div class="min-w-0"><div class="flex items-baseline justify-between gap-2">' +
+            '<span class="text-sm truncate">' + esc(c) + '</span>' +
+            '<span class="text-sm font-semibold tabular-nums whitespace-nowrap">' + money2(v) +
+            ' <span class="text-xs font-normal text-slate-400">' + pct(v) + '%</span></span></div>' +
+            '<div class="h-2 mt-1 rounded-full bg-slate-100 overflow-hidden">' +
+            '<div class="h-full rounded-full bg-indigo-500" style="width:' + pct(v) + '%"></div></div></div>';
+        }).join('') + '</div>'
+      : '<p class="text-sm text-slate-400">冇記錄</p>');
+
+  html += '<h4 class="text-xs font-bold text-slate-500 mt-5 mb-2">逐月</h4>' +
+    '<div class="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2">';
+  for (var m = 1; m <= 12; m++) {
+    var mk = String(m).padStart(2, '0');
+    var mv = annual.byMonth[mk] || 0;
+    var isMax = mv > 0 && mv === maxMonth;
+    html += '<div class="rounded-lg border p-2 text-center min-w-0 ' +
+      (isMax ? 'border-indigo-300 bg-indigo-50' : 'border-slate-200' + (mv ? '' : ' bg-slate-50')) + '">' +
+      '<div class="text-xs ' + (isMax ? 'text-indigo-600 font-bold' : 'text-slate-500') + '">' + m + '月' +
+      (isMax ? ' · 最高' : '') + '</div>' +
+      '<div class="text-sm font-semibold tabular-nums truncate' + (mv ? '' : ' text-slate-400') + '">' + money2(mv) + '</div></div>';
+  }
+  html += '</div></div>';
+  return html;
+}
 // 草稿自動儲存（本地）：只存表單欄位，唔存相片數據
 var CLAIM_DRAFT_KEY = 'megathink-claim-draft-v1';
 function claimDraftHasContent(d) {
@@ -5142,16 +5200,7 @@ function renderClaimsBody(res) {
   // 年度 claim 總覽
   var annualYear = claimsState.annualYear || month.slice(0, 4);
   var annual = claimAnnualSummary(records, annualYear);
-  html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">' +
-    '<div class="flex flex-wrap gap-2 items-center"><h3 class="text-sm font-bold">年度 Claim 總覽</h3>' +
-    '<select id="cl-annual-year" class="px-2 py-1.5 border rounded-lg text-sm">' +
-    recYears.map(function (y) { return '<option value="' + y + '"' + (annualYear === y ? ' selected' : '') + '>' + y + '年</option>'; }).join('') +
-    '</select><span class="text-sm font-medium">全年總額 ' + money2(annual.total) + '</span></div>' +
-    '<p class="text-sm mt-2">每位：' + CLAIMANTS.map(function (c) { return esc(c) + ' ' + money2(annual.byClaimant[c] || 0); }).join('　·　') + '</p>' +
-    '<p class="text-sm mt-1">類別：' + (Object.keys(annual.byCategory).length
-      ? Object.keys(annual.byCategory).map(function (c) { return esc(c) + ' ' + money2(annual.byCategory[c]); }).join('　·　') : '冇記錄') + '</p>' +
-    '<p class="text-sm mt-1">逐月：' + Object.keys(annual.byMonth).map(function (m) {
-      return Number(m) + '月 ' + money2(annual.byMonth[m]); }).join('　·　') + '</p></div>';
+  html += claimAnnualHtml(annual, annualYear, recYears);
 
   // 合約／定期／信用卡對數（簡表，HR 維護）
   html += '<div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm"><h3 class="text-sm font-bold">合約付款／定期自動轉帳／信用卡對數</h3>' +
