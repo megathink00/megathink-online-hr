@@ -840,7 +840,7 @@ function bindIssueActions(sec, data, rerender) {
       var note = form.querySelector('[data-issue-note]').value.trim();
       var payload = { month: data.month, issueId: id, note: note };
       if (it.type === 'missing-rule') {
-        payload.action = 'add-rule';
+        payload.issueAction = 'add-rule';
         payload.rules = [];
         form.querySelectorAll('[data-rule-row]').forEach(function (row) {
           var existing = row.querySelector('[data-r="existing"]').value;
@@ -856,7 +856,7 @@ function bindIssueActions(sec, data, rerender) {
         if (!payload.rules.length) { status.textContent = '冇可儲存嘅規則。'; return; }
       } else if (it.type === 'unknown-lesson') {
         var count = form.querySelector('input[name="clarify-count-' + id + '"]:checked').value === 'yes';
-        payload.action = 'clarify';
+        payload.issueAction = 'clarify';
         payload.decision = { count: count,
           course: form.querySelector('[data-c="course"]').value.trim(),
           subject: form.querySelector('[data-c="course"]').value.trim(),
@@ -867,7 +867,7 @@ function bindIssueActions(sec, data, rerender) {
           status.textContent = '計呢堂要填課程名同每堂學費，唔可以估。'; return;
         }
       } else {
-        payload.action = 'mark-resolved';
+        payload.issueAction = 'mark-resolved';
       }
       btn.disabled = true; status.textContent = '儲存緊…';
       api('resolveIssue', payload).then(function (res) {
