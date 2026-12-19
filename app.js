@@ -6,8 +6,8 @@
 // 唔可以直接讀 Drive。正式計數以後端為準；app/payroll.js 只做前端預覽。
 //
 // 安全守則（寫死喺呢度，唔可以繞過）：
-//   - 登入憑證（Google 電郵＋App 用戶名／密碼）只存喺呢個分頁嘅記憶體
-//     （session 物件），閂咗分頁就冇咗；唔寫入 localStorage／sessionStorage／cookie。
+//   - App 密碼只喺登入嗰下用，唔儲存；登入後後端發 session token（12 小時），
+//     存 sessionStorage（閂分頁即清），重新整理／部署新版唔使再入密碼。
 //   - 呢個檔案入面唔可以有任何密鑰、密碼、雜湊、老師個人資料
 //     （身份證／銀行戶口／地址／出生日期）。
 //   - 糧單畫面只可以顯示課程名／節數／時數／該科總額／總報酬；
@@ -50,8 +50,51 @@ var session = {
   username: '',
   displayName: '',
   role: '',           // 'HR' | 'director'
-  password: ''        // 每次 API 呼叫都要帶；只存記憶體，登出即清。
+  token: ''           // 後端 session token；存 sessionStorage，唔存密碼。
 };
+var SESSION_KEY = 'megathink-hr-session';
+function saveSession() {
+  try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch (e) {}
+}
+function clearSavedSession() {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
+}
+function restoreSession() {
+  try {
+    var saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+    if (saved && saved.token && saved.googleEmail && saved.username) {
+      session = saved;
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+// 真失效（後端明講 session-expired／missing-credentials／bad-login）先返登入表；
+// 暫時連線失敗保留登入，顯示 retry，唔好淨紅字死頁。
+function handleAuthError(e) {
+  var code = e && e.code;
+  if (code === 'session-expired' || code === 'missing-credentials' || code === 'bad-login' || code === 'account-inactive') {
+    clearSavedSession();
+    session = { googleEmail: session.googleEmail, username: '', displayName: '', role: '', token: '' };
+    $('app-shell').hidden = true;
+    $('view-login').hidden = false;
+    if (session.googleEmail) {
+      $('google-email').textContent = session.googleEmail;
+      $('google-email-line').hidden = false;
+      $('username').disabled = false;
+      $('password').disabled = false;
+      $('app-signin').disabled = false;
+    }
+    setStatus('app-status', '登入已失效，請重新輸入 App 用戶名同密碼。');
+    return true;
+  }
+  return false;
+}
+function retryBoxHtml(msg) {
+  return '<div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-sm">' +
+    '<strong>暫時連唔到後端，登入仍然有效。</strong> ' + esc(msg || '') +
+    ' <button type="button" id="retry-load" class="ml-2 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg">再試一次</button></div>';
+}
 
 // ---------------------------------------------------------------------------
 // §1. 工具
@@ -136,17 +179,16 @@ function api(action, extra) {
   if (!CONFIGURED) {
     return Promise.reject(new Error('後端未設定：請先完成部署，填好 config.js 嘅 APPS_SCRIPT_URL。'));
   }
-  var body = {
-    action: action,
-    googleEmail: session.googleEmail,
-    username: session.username,
-    password: session.password
-  };
+  var body = { action: action };
   if (extra) {
     for (var k in extra) {
       if (Object.prototype.hasOwnProperty.call(extra, k)) body[k] = extra[k];
     }
   }
+  // 憑證最後寫，extra 入面同名欄位（例如目標用戶名）唔可以覆寫登入憑證。
+  body.googleEmail = session.googleEmail;
+  body.username = session.username;
+  body.sessionToken = session.token;
   // 2026-12-08 修：後端無回應嗰陣唔好無限等（畫面停喺「提交緊…」）。
   // 90 秒無回應就停低報錯，等 HR 知未入到、可以再試，唔使估。
   var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -158,7 +200,7 @@ function api(action, extra) {
     signal: controller ? controller.signal : undefined
   }).then(function (resp) {
     if (timer) clearTimeout(timer);
-    if (!resp.ok) throw new Error('後端 HTTP ' + resp.status + '，請稍後再試。');
+    if (!resp.ok) { var httpErr = new Error('後端 HTTP ' + resp.status + '，請稍後再試。'); httpErr.code = 'network'; throw httpErr; }
     return resp.json();
   }).then(function (data) {
     if (!data || typeof data !== 'object') throw new Error('後端回應格式唔啱。');
@@ -172,10 +214,12 @@ function api(action, extra) {
   }).catch(function (e) {
     if (timer) clearTimeout(timer);
     if (e && e.name === 'AbortError') {
-      throw new Error('後端 90 秒無回應，今次未確認入到。請重新整理頁面睇下數據有冇更新，無先再提交一次。');
+      var toErr = new Error('後端 90 秒無回應，今次未確認入到。登入仍然有效，請先睇下數據有冇更新，無先再提交一次。'); toErr.code = 'network'; throw toErr;
     }
     if (e && e.message && e.message.indexOf('Failed to fetch') !== -1) {
-      throw new Error('連唔到後端：請檢查網絡／APPS_SCRIPT_URL 係咪啱，後端係咪部署好。');
+      var netErr = new Error('連唔到後端：請檢查網絡，登入仍然有效，可以再試。');
+      netErr.code = 'network';
+      throw netErr;
     }
     throw e;
   });
@@ -430,7 +474,8 @@ function appSignIn() {
       session.username = data.username;
       session.displayName = data.displayName || data.username;
       session.role = data.role; // 'HR' | 'director'
-      session.password = password;
+      session.token = data.sessionToken || '';
+      saveSession();
       $('password').value = '';
       enterApp();
     })
@@ -441,11 +486,12 @@ function appSignIn() {
 }
 
 function logout() {
+  clearSavedSession();
   session.googleEmail = '';
   session.username = '';
   session.displayName = '';
   session.role = '';
-  session.password = '';
+  session.token = '';
   $('username').value = '';
   $('password').value = '';
   $('username').disabled = true;
@@ -702,6 +748,12 @@ function renderDashboard() {
         switchTab('dashboard');
       });
       refreshIcons();
+    } else if (handleAuthError(e)) {
+      return;
+    } else if (e.code === 'network') {
+      sec.innerHTML = retryBoxHtml(e.message);
+      var rb = $('retry-load');
+      if (rb) rb.addEventListener('click', renderDashboard);
     } else {
       sec.innerHTML = viewError(e.message);
     }
@@ -809,8 +861,10 @@ function issueItemHtml(it, isHr, locked) {
     '<div class="flex flex-wrap items-center justify-between gap-2"><span>' +
     '<span class="px-2 py-0.5 text-[11px] font-bold rounded-full ' + (resolved ? 'bg-emerald-100 text-emerald-700' : (isRed ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700')) + '">' + (resolved ? '已處理' : (isRed ? '紅燈' : '黃燈')) + '</span> ' +
     esc(it.message || '') + (it.tutorName ? '（' + esc(it.tutorName) + '）' : '') + '</span>';
-  if (isHr && !resolved && !locked) {
-    html += '<button type="button" data-issue-toggle="' + esc(it.id) + '" class="px-3 py-1.5 bg-white border border-slate-300 hover:border-indigo-500 text-slate-800 text-xs font-medium rounded-lg shrink-0">' + issueActionLabel(it) + '</button>';
+  if (isHr && !locked) {
+    html += '<span class="flex items-center gap-1.5 shrink-0">';
+    if (!resolved) html += '<button type="button" data-issue-toggle="' + esc(it.id) + '" class="px-3 py-1.5 bg-white border border-slate-300 hover:border-indigo-500 text-slate-800 text-xs font-medium rounded-lg">' + issueActionLabel(it) + '</button>';
+    html += '<button type="button" data-issue-delete="' + esc(it.id) + '" class="px-3 py-1.5 bg-white border border-rose-300 hover:border-rose-500 text-rose-700 text-xs font-medium rounded-lg">刪除呢項警示</button></span>';
   } else if (locked && !resolved) {
     html += '<span class="text-[11px] text-slate-500">月份已鎖定，要改先解鎖</span>';
   }
@@ -825,6 +879,18 @@ function issueItemHtml(it, isHr, locked) {
 }
 function bindIssueActions(sec, data, rerender) {
   if (!sec || session.role !== 'HR') return;
+  sec.querySelectorAll('[data-issue-delete]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-issue-delete');
+      var it = (data.issues || []).filter(function (x) { return x.id === id; })[0];
+      if (!confirm('刪除呢項警示？\n\n' + ((it && it.message) || id) + '\n\n只刪警示，唔會改任何計糧數。刪除會留記錄（邊個幾時刪），刪後唔再出現。')) return;
+      btn.disabled = true;
+      api('deleteIssue', { month: data.month, issueId: id, deleteNote: '' }).then(function (res) {
+        showToast('警示已刪除，計糧數不變，全月總數 ' + money(res.grandTotal) + '。');
+        loadMonthData(data.month, true).then(rerender);
+      }).catch(function (e) { btn.disabled = false; alert('刪除失敗：' + e.message); });
+    });
+  });
   sec.querySelectorAll('[data-issue-toggle]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var form = sec.querySelector('[data-issue-form="' + btn.getAttribute('data-issue-toggle') + '"]');
@@ -917,12 +983,16 @@ function issueCenterHtml(data, isHr) {
       esc(it.message || '') + (it.person ? '（' + esc(it.person) + '）' : '') +
       (it.impactAmount != null ? ' · 影響 ' + money2(it.impactAmount) : '') +
       ' · ' + esc(it.statusLabel || '') + '</span>';
-    if (isHr && !resolved) {
+    if (isHr && !data.locked) {
+      html += '<span class="flex items-center gap-1.5 shrink-0">';
+      if (!resolved) {
       if (it.action && it.action.tab) {
         html += '<button type="button" data-center-goto="' + esc(it.action.tab) + '" class="px-3 py-1.5 bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-lg shrink-0">' + esc(it.action.label) + '</button>';
       } else {
         html += '<button type="button" data-center-resolve="' + esc(it.id) + '" class="px-3 py-1.5 bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-lg shrink-0">' + esc(it.action.label) + '</button>';
       }
+      }
+      html += '<button type="button" data-center-delete="' + esc(it.id) + '" class="px-3 py-1.5 bg-white border border-rose-300 hover:border-rose-500 text-rose-700 text-xs font-medium rounded-lg">刪除呢項警示</button></span>';
     }
     html += '</div>';
     if (resolved && it.resolution) {
@@ -936,6 +1006,18 @@ function issueCenterHtml(data, isHr) {
 }
 function bindIssueCenter(sec, data) {
   if (!sec) return;
+  sec.querySelectorAll('[data-center-delete]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-center-delete');
+      var it = ((data.issueCenter && data.issueCenter.items) || []).filter(function (x) { return x.id === id; })[0];
+      if (!confirm('刪除呢項警示？\n\n' + ((it && it.message) || id) + '\n\n只刪警示，唔會改任何計糧數。刪除會留記錄（邊個幾時刪），刪後唔再出現。')) return;
+      btn.disabled = true;
+      api('deleteIssue', { month: data.month, issueId: id, deleteNote: '' }).then(function (res) {
+        showToast('警示已刪除，計糧數不變，全月總數 ' + money(res.grandTotal) + '。');
+        loadMonthData(data.month, true).then(renderDashboardBody);
+      }).catch(function (e) { btn.disabled = false; alert('刪除失敗：' + e.message); });
+    });
+  });
   sec.querySelectorAll('[data-center-goto]').forEach(function (btn) {
     btn.addEventListener('click', function () { switchTab(btn.getAttribute('data-center-goto')); });
   });
@@ -4437,7 +4519,7 @@ function renderSettings() {
     var st = $('su-status');
     if (!username || !password) { if (st) st.textContent = '請輸入新用戶名同密碼。'; return; }
     if (st) st.textContent = '開緊戶口…';
-    api('createUser', { newUsername: username, newPassword: password, role: role, googleEmail: email || '' })
+    api('createUser', { newUsername: username, newPassword: password, role: role, newGoogleEmail: email || '' })
       .then(function (res) {
         if (st) st.textContent = '已開戶口：' + res.username + '（' + res.role + '）。';
         $('su-username').value = '';
@@ -4455,7 +4537,7 @@ function renderSettings() {
     var st = $('rp-status');
     if (!username || !password) { if (st) st.textContent = '請輸入用戶名同新密碼。'; return; }
     if (st) st.textContent = '重設緊密碼…';
-    api('resetPassword', { username: username, newPassword: password }).then(function (res) {
+    api('resetPassword', { targetUsername: username, newPassword: password }).then(function (res) {
       if (st) st.textContent = '已重設密碼：' + res.username + '。';
       $('rp-username').value = '';
       $('rp-password').value = '';
@@ -4469,7 +4551,7 @@ function renderSettings() {
     var st = $('sa-status');
     if (!username) { if (st) st.textContent = '請輸入用戶名。'; return; }
     if (st) st.textContent = active ? '啟用緊…' : '停用緊…';
-    api('setUserActive', { username: username, active: active }).then(function (res) {
+    api('setUserActive', { targetUsername: username, active: active }).then(function (res) {
       if (st) st.textContent = res.username + (res.active ? ' 已啟用。' : ' 已停用（登入會被拒）。');
       $('sa-username').value = '';
     }).catch(function (e) {
@@ -5675,7 +5757,10 @@ function exportClaimsAuditExcel() {
 }
 
 
+var __inited = false;
 function init() {
+  if (__inited) return;
+  __inited = true;
   // 未設定：顯示未設定提示，登入掣保持 disabled。
   if (!CONFIGURED) {
     var nc = $('not-configured');
@@ -5720,6 +5805,9 @@ function init() {
   var cancelRuleBtn = $('btnCancelModal');
   if (cancelRuleBtn) cancelRuleBtn.addEventListener('click', closeRuleModal);
   // 後端狀態（唔使登入）：如果後端未設定，喺登入頁提示。
+  // 重新整理／部署新版：恢復 sessionStorage 入面嘅 token，唔使再入密碼；
+  // token 真失效嗰陣第一次 api 會回 session-expired，先返登入表。
+  if (restoreSession()) enterApp();
   backendStatus().then(function (s) {
     if (s && s.status === 'not-configured') {
       setStatus('google-status', '狀態：後端未設定（搵唔到指定 Drive 資料夾）。請先完成部署。');
