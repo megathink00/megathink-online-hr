@@ -2404,12 +2404,22 @@ function renderPayslipPreview() {
   });
 }
 
+function payslipFileTitle(teacher, month) {
+  var parts = String(month || '').split('-');
+  return teacher + '-' + (parts[1] || '') + '-' + (parts[0] || '');
+}
+function printWithTitle(title) {
+  var oldTitle = document.title;
+  document.title = title;
+  window.print();
+  setTimeout(function () { document.title = oldTitle; }, 1000);
+}
 function printSinglePayslip() {
   var teacher = state.payslipTeacher;
   if (!teacher) return;
   api('payslip', { month: state.payPeriod, teacher: teacher }).then(function (p) {
     $('print-area').innerHTML = payslipPaperHtml(p);
-    window.print();
+    printWithTitle(payslipFileTitle(teacher, state.payPeriod));
   }).catch(function (e) { showToast('列印失敗：' + e.message); });
 }
 
