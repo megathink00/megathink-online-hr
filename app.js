@@ -2406,7 +2406,7 @@ function renderPayslipPreview() {
 
 function payslipFileTitle(teacher, month) {
   var parts = String(month || '').split('-');
-  return teacher + '-' + (parts[1] || '') + '-' + (parts[0] || '');
+  return 'Salary -' + teacher + '-' + (parts[1] || '') + '-' + (parts[0] || '');
 }
 function printWithTitle(title) {
   var oldTitle = document.title;
