@@ -3735,15 +3735,63 @@ var CONTRACT_SUBJECTS = [
 ];
 
 // 老師詳細頁「出新合約」預填：英文名／戶口名用私人資料戶口名，冇就用糧單名；
-// 合約分成逐行入薪酬補充，HR 核對修改後先生成，唔自動生成。
+// 合約分成行自動對科目及計法（例 S1-S6 AL Biology…70% → 生物／固定70%），
+// 對唔到先留薪酬補充，HR 核對修改後先生成，唔自動生成、唔留預設錯科。
+function parseContractSplitLine(line) {
+  var raw = String(line || '').trim();
+  if (!raw) return null;
+  var lower = raw.toLowerCase();
+  var secondary = /中學|secondary|\bs[1-6]\b|s1\s*[-–]\s*s6|\bal\b|ial|igcse|gcse|a[-\s]?level/.test(lower);
+  var primary = /小學|primary|\bp[1-6]\b|p1\s*[-–]\s*p6/.test(lower);
+  var subject = null, subjectWords = [];
+  var defs = [
+    ['生物', ['biology', '生物']], ['化學', ['chemistry', '化學']],
+    ['物理', ['physics', '物理']], ['人文', ['humanities', '人文']],
+    ['常識', ['general studies', '常識']],
+    [secondary ? '中學科學' : '小學科學', ['science', '科學']],
+    [primary ? '小學數學' : '中學數學', ['mathematics', 'maths', 'math', '數學']],
+    [primary ? '小學英文' : '中學英文', ['english', '英文', '英語']],
+    [primary ? '小學中文' : '中學中文', ['chinese', '中文', '語文']]
+  ];
+  for (var i = 0; i < defs.length; i++) {
+    for (var j = 0; j < defs[i][1].length; j++) {
+      if (lower.indexOf(defs[i][1][j]) !== -1) { subject = defs[i][0]; subjectWords = defs[i][1]; break; }
+    }
+    if (subject) break;
+  }
+  if (!subject) return null;
+  var method = null;
+  var pct = raw.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (/累進|progressive/.test(lower)) method = 'progressive';
+  else if (pct && Number(pct[1]) === 60) method = 'fixed60';
+  else if (pct && Number(pct[1]) === 70) method = 'fixed70';
+  else if (/時薪|hourly|\/\s*(小時|hour|hr)\b/.test(lower)) method = 'hourly';
+  else if (/固定.*(每堂|堂費)|每堂\s*\$|fixed.*lesson/.test(lower)) method = 'fixedamount';
+  if (!method) return null;
+  var note = raw.replace(/(\d+(?:\.\d+)?)\s*%/g, '').replace(/老師|teacher/gi, '');
+  subjectWords.forEach(function (w) {
+    note = note.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '');
+  });
+  note = note.split(/[,，、;；]/).map(function (x) {
+    return x.replace(/^[\s\-–—:：/]+|[\s\-–—:：/]+$/g, '').trim();
+  }).filter(function (x, idx, arr) { return x && arr.indexOf(x) === idx; }).join(', ');
+  if (method === 'hourly' || method === 'fixedamount') note = raw;
+  return { subject: subject, method: method, note: note };
+}
 function buildContractPrefill(t, priv, lines, effective) {
   var bankName = (priv && priv.bankAccountName) || '';
+  var subjectLines = [], manualLines = [];
+  (lines || []).map(function (x) { return String(x).trim(); }).filter(Boolean).forEach(function (line) {
+    var parsed = parseContractSplitLine(line);
+    if (parsed) subjectLines.push(parsed); else manualLines.push(line);
+  });
   return {
     teacher: (t && t.payslipName) || '',
     idname: bankName || (t && t.payslipName) || '',
     bankName: bankName,
     effective: effective || (t && t.contractEffectiveDate) || '',
-    manualLines: (lines || []).map(function (x) { return String(x).trim(); }).filter(Boolean)
+    subjectLines: subjectLines,
+    manualLines: manualLines
   };
 }
 
@@ -3774,7 +3822,7 @@ function renderContracts() {
     '<div id="ct-preview"></div>'
   );
   var subjBox = $('ct-subjects');
-  function subjectRow() {
+  function subjectRow(prefill) {
     var div = document.createElement('div');
     div.className = 'subject-row flex flex-wrap items-center gap-2';
     div.innerHTML =
@@ -3791,6 +3839,11 @@ function renderContracts() {
       '<input type="text" class="ct-note flex-1 min-w-40 px-2.5 py-2 border border-slate-300 rounded-lg text-sm" placeholder="備註（例如時薪／固定金額／年級）"> ' +
       '<button type="button" class="ct-remove text-xs text-rose-600 hover:underline">刪除呢科</button>';
     div.querySelector('.ct-remove').addEventListener('click', function () { div.remove(); });
+    if (prefill) {
+      div.querySelector('.ct-subject').value = prefill.subject;
+      div.querySelector('.ct-method').value = prefill.method;
+      div.querySelector('.ct-note').value = prefill.note || '';
+    }
     return div;
   }
   subjBox.appendChild(subjectRow());
@@ -3814,6 +3867,10 @@ function renderContracts() {
     $('ct-idname').value = pf.idname || '';
     $('ct-bankname').value = pf.bankName || '';
     $('ct-effective').value = pf.effective || '';
+    if ((pf.subjectLines || []).length) {
+      subjBox.innerHTML = '';
+      pf.subjectLines.forEach(function (s) { subjBox.appendChild(subjectRow(s)); });
+    }
     if ((pf.manualLines || []).length) {
       manualBox.innerHTML = '';
       pf.manualLines.forEach(function (line) {
@@ -3822,7 +3879,7 @@ function renderContracts() {
         manualBox.appendChild(row);
       });
     }
-    $('ct-status').textContent = '已預填 ' + (pf.teacher || '') + ' 嘅合約資料（合約分成已逐行入薪酬補充），請核對科目計法、身份證號碼同戶口號碼後，撳「生成合約（預覽）」。';
+    $('ct-status').textContent = '已按最新合約資料預填 ' + (pf.teacher || '') + '（科目及計法已自動更新），請核對身份證號碼同戶口號碼後，撳「生成合約（預覽）」。';
   }
   $('ct-generate').addEventListener('click', generateContract);
   // Sanko 固定堂費讀即時值（出合約頁係 HR 專用，getTeachers 一定攞到；攞唔到就用預設 $300）。
