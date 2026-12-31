@@ -3778,7 +3778,11 @@ function parseContractSplitLine(line) {
     return x.replace(/^[\s\-–—:：/]+|[\s\-–—:：/]+$/g, '').trim();
   }).filter(function (x, idx, arr) { return x && arr.indexOf(x) === idx; }).join(', ');
   if (method === 'hourly' || method === 'fixedamount') note = raw;
-  return { subject: subject, method: method, note: note };
+  // 科目名稱自由文字：預填完整分成行（只刪分成%同「老師」），HR 可改，合約用呢個名。
+  var subjectName = raw.replace(/(\d+(?:\.\d+)?)\s*%/g, '').replace(/老師|teacher/gi, '')
+    .replace(/[\s,，、;；:：]+$/, '').replace(/\s{2,}/g, ' ').trim();
+  if (method !== 'hourly' && method !== 'fixedamount') note = '';
+  return { subject: subject, subjectName: subjectName, method: method, note: note };
 }
 function buildContractPrefill(t, priv, lines, effective) {
   var bankName = (priv && priv.bankAccountName) || '';
@@ -3812,7 +3816,8 @@ function renderContracts() {
     '<label class="block text-xs font-semibold text-slate-700">戶口名 <input id="ct-bankname" type="text" placeholder="出糧戶口名" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '<label class="block text-xs font-semibold text-slate-700">出糧戶口號碼 <input id="ct-bankno" type="password" autocomplete="off" placeholder="輸入後會遮住，唔會顯示" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-normal"></label>' +
     '</div>' +
-    '<h3 class="text-sm font-bold text-slate-900 mt-5">科目及計法（每科揀一種）</h3>' +
+     '<h3 class="text-sm font-bold text-slate-900 mt-5">科目及計法（每科揀一種）</h3>' +
+    '<p class="text-xs text-slate-500 mt-1">科目名稱格可人手入／改（例如 AL Biology, IAL Biology, IGCSE Biology, Biology），生成合約用呢個名稱；下拉科目同計法照揀，名稱留空就用下拉科目名。</p>' +
     '<div id="ct-subjects" class="space-y-2 mt-2"></div>' +
     '<h3 class="text-sm font-bold text-slate-900 mt-5">薪酬補充（人手加入，可加多行）</h3>' +
     '<p class="text-xs text-slate-500 mt-1">例如獎金／特別安排。打乜就喺合約薪酬節加嗰行，唔影響鎖死條款；唔填就唔出。</p>' +
@@ -3828,6 +3833,7 @@ function renderContracts() {
     var div = document.createElement('div');
     div.className = 'subject-row flex flex-wrap items-center gap-2';
     div.innerHTML =
+      '<input type="text" class="ct-subject-name flex-1 min-w-64 px-2.5 py-2 border border-slate-300 rounded-lg text-sm" placeholder="科目名稱（人手入，合約用呢個名）"> ' +
       '<select class="ct-subject px-2.5 py-2 border border-slate-300 rounded-lg text-sm bg-white">' + CONTRACT_SUBJECTS.map(function (s) {
         return '<option value="' + esc(s) + '">' + esc(s) + '</option>';
       }).join('') + '</select> ' +
@@ -3842,6 +3848,7 @@ function renderContracts() {
       '<button type="button" class="ct-remove text-xs text-rose-600 hover:underline">刪除呢科</button>';
     div.querySelector('.ct-remove').addEventListener('click', function () { div.remove(); });
     if (prefill) {
+      div.querySelector('.ct-subject-name').value = prefill.subjectName || '';
       div.querySelector('.ct-subject').value = prefill.subject;
       div.querySelector('.ct-method').value = prefill.method;
       div.querySelector('.ct-note').value = prefill.note || '';
@@ -3925,7 +3932,7 @@ function contractDateEn(iso) {
 function contractCompensationEn(subjects) {
   var html = '';
   subjects.forEach(function (s) {
-    var name = CONTRACT_SUBJECT_EN[s.subject] || s.subject;
+    var name = (s.subjectName && s.subjectName.trim()) || CONTRACT_SUBJECT_EN[s.subject] || s.subject;
     html += '<p class="ct-subj">' + esc(name) + (s.note ? ' (' + esc(s.note) + ')' : '') + '</p>';
     if (s.method === 'progressive') {
       html += '<p>This amount will be distributed between the Company and the Tutor ' +
@@ -4024,7 +4031,7 @@ function buildContractHtml(d) {
       '<p>日期︰ ___________________________</p></div></div>' + contractFooterHtml() + '</div>';
   }
   var subjEn = d.subjects.map(function (s) {
-    return CONTRACT_SUBJECT_EN[s.subject] || s.subject;
+    return (s.subjectName && s.subjectName.trim()) || CONTRACT_SUBJECT_EN[s.subject] || s.subject;
   }).join(', ');
   return '<div class="contract-doc" id="contract-doc">' + contractLetterheadHtml('online') +
     '<h3>Self Employed Contract</h3>' +
@@ -4115,7 +4122,7 @@ function subjectsSalaryCn(subjects) {
       fixed70: ' 由老師準備教材，按堂數課算，該課堂實際收取學費  70 %。',
       hourly: ' 教材由我司提供基本時薪港幣   ' + (s.note || '100') + '   元(不包括任何休息日及午飯時段)',
       fixedamount: '固定每堂港幣 ' + (s.note || '____') + ' 元' }[s.method] || s.method;
-    return '<li>' + esc(s.subject) + '：' + esc(m) + '</li>';
+    return '<li>' + esc((s.subjectName && s.subjectName.trim()) || s.subject) + '：' + esc(m) + '</li>';
   });
   return '<ol>' + lines.join('') + '</ol>';
 }
@@ -4508,6 +4515,7 @@ function generateContract() {
   if (!d.teacher && !d.idname) { if (st) st.textContent = '請填老師姓名。'; return; }
   document.querySelectorAll('.subject-row').forEach(function (row) {
     d.subjects.push({ subject: row.querySelector('.ct-subject').value,
+      subjectName: row.querySelector('.ct-subject-name').value.trim(),
       method: row.querySelector('.ct-method').value,
       note: row.querySelector('.ct-note').value.trim() });
   });
