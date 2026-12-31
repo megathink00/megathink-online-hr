@@ -115,8 +115,8 @@ function fmt(n, dp) {
 function money(n) { return '$' + fmt(n, 0); }
 function money1(n) { return '$' + fmt(n, 1); }
 function money2(n) { return '$' + fmt(n, 2); }
-function todayMonth() {
-  var d = new Date();
+function todayMonth(now) {
+  var d = now || new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
 }
 function monthLabel(m) {
@@ -600,12 +600,14 @@ function enterApp() {
       badge.hidden = false; badge.textContent = res.pendingApprovalCount;
     }
   }).catch(function () {});
-  // 預設月份去最近有數據嘅月份，唔係今日月份。
+  // 預設月份自動用當月份（今日年月），唔寫死、唔用最近有數據月份。
+  // 最近有數據月份只作「未有紀錄」頁嘅跳轉掣，唔覆寫已揀月份。
+  state.payPeriod = todayMonth();
+  $('payPeriodInput').value = state.payPeriod;
+  switchTab('dashboard');
   probeMonths().then(function (m) {
     state.defaultMonth = m;
-    state.payPeriod = m;
-    $('payPeriodInput').value = m;
-    switchTab('dashboard');
+    if (state.payPeriod === todayMonth() && state.activeTab === 'dashboard') switchTab('dashboard');
   });
 }
 
