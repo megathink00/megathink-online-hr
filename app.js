@@ -3792,6 +3792,7 @@ function buildContractPrefill(t, priv, lines, effective) {
     if (parsed) subjectLines.push(parsed); else manualLines.push(line);
   });
   return {
+    tutorId: (t && t.id) || '',
     teacher: (t && t.payslipName) || '',
     idname: bankName || (t && t.payslipName) || '',
     bankName: bankName,
@@ -3943,7 +3944,9 @@ function contractCompensationEn(subjects) {
     } else if (s.method === 'fixed60' || s.method === 'fixed70') {
       var ratio = s.method === 'fixed60' ? '40/60' : '30/70';
       html += '<p>The Tutor fee for each class will be based on the actual amount received ' +
-        'and will be split in a ' + ratio + ' ratio between the Company and the Tutor.</p>';
+        'and will be split in a ' + ratio + ' ratio between the Company and the Tutor ' +
+        '(Company ' + (s.method === 'fixed60' ? '40' : '30') + '% / Tutor ' +
+        (s.method === 'fixed60' ? '60' : '70') + '%).</p>';
     } else if (s.method === 'hourly') {
       html += '<p>Tutor fees will be calculated based on the student\'s monthly attendance ' +
         'and the following hourly rates:</p><ul>' +
@@ -4035,19 +4038,19 @@ function buildContractHtml(d) {
   }).join(', ');
   return '<div class="contract-doc" id="contract-doc">' + contractLetterheadHtml('online') +
     '<h3>Self Employed Contract</h3>' +
-    '<p>**THIS CONTRACT* is made this ' + (d.effective ? fill(dt.day) : dt.day) +
+    '<p><strong>THIS CONTRACT</strong> is made this ' + (d.effective ? fill(dt.day) : dt.day) +
     ' day of ' + (d.effective ? fill(dt.monthYear) : dt.monthYear) +
     ', by and between Think.Math Group Limited (hereinafter "School"), and ID name ' +
-    fill(d.idname || d.teacher) + '  , Country ' + fill(d.country || 'HONG KONG') +
-    '  ID/passport number ' + idPrint + '  (hereinafter "Tutor").</p>' +
-    '<p>With effect from ' + (d.effective ? fill(dt.dmy) : dt.dmy) + ' , we are pleased to engage you as Self-Employed ' +
-    '_____________ Tutor under the following criteria:</p>' +
+    fill(d.idname || d.teacher) + ', Country ' + fill(d.country || 'HONG KONG') +
+    ' ID/passport number ' + idPrint + '  (hereinafter "Tutor").</p>' +
+    '<p>With effect from ' + (d.effective ? fill(dt.dmy) : dt.dmy) + ', we are pleased to engage you as Self-Employed ' +
+    fill(d.subjects.map(function (s) { return CONTRACT_SUBJECT_EN[s.subject] || s.subject; }).join(', ')) + ' Tutor under the following criteria:</p>' +
     '<h4>1. Scope of Work</h4>' +
     '<p>a. The Tutor agrees to provide tutoring services to the School in the following ' +
-    'subject(s): ' + fill(subjEn) + '    . The Tutor will act as an agent of the School, ' +
+    'subject(s): ' + fill(subjEn) + '. The Tutor will act as an agent of the School, ' +
     'delivering educational services to students as directed by the School. The main ' +
     'responsibilities include teaching, preparing teaching materials, managing teaching ' +
-    'timeslots , reporting teaching progress to parents, responding to parents\' inquiries, ' +
+    'timeslots, reporting teaching progress to parents, responding to parents\' inquiries, ' +
     'and managing student attendance through the school-designated channel(s).</p>' +
     '<p>b. The Tutor shall be responsible for preparing the teaching materials and examination ' +
     'papers for the subjects taught, and ensuring the quality of instruction. The Tutor shall be ' +
@@ -4503,6 +4506,28 @@ function downloadContractPdf(d) {
     }).then(function () { wrap.remove(); });
 }
 
+function saveGeneratedContract(d, ust) {
+  if (ust) ust.textContent = '儲存合約正本緊…';
+  fetch(d.channel === 'inperson' ? 'logo-eductr.png' : 'logo-online.png')
+    .then(function (r) { return r.ok ? r.arrayBuffer() : null; }).catch(function () { return null; })
+    .then(function (buf) {
+      var bytes = buildContractDocxBytes(buildContractHtml(d), buf ? new Uint8Array(buf) : null, d.channel);
+      var bin = '';
+      for (var i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      var note = '合約分成：' + d.subjects.map(function (x) {
+        return (x.subjectName || x.subject) + ' ' + ({fixed60:'60%',fixed70:'70%',progressive:'累進',hourly:'時薪',fixedamount:'固定每堂'}[x.method] || x.method);
+      }).join('；');
+      return api('contracts', { op: 'upload', teacher: d.teacher,
+        fileName: contractFileBase(d) + '_' + (d.effective || 'nodate') + '.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        contentBase64: btoa(bin), channel: d.channel, effectiveDate: d.effective || null, note: note });
+    }).then(function () {
+      if (ust) ust.textContent = '已儲存做合約正本（舊合約保留，唔會覆蓋）。記得同步計糧規則（如改咗比例）。';
+    }).catch(function (e) {
+      if (ust) ust.textContent = '儲存失敗：' + e.message + '（可先下載 Word／PDF 再去老師頁上傳）';
+    });
+}
+
 function generateContract() {
   var d = {
     teacher: $('ct-teacher').value.trim(), idname: $('ct-idname').value.trim(),
@@ -4529,9 +4554,11 @@ function generateContract() {
     '<div class="flex flex-wrap gap-2 mt-3"><button type="button" id="ct-word" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">下載 Word (.docx)</button> ' +
     '<button type="button" id="ct-pdf" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm transition">下載 PDF</button> ' +
     '<button type="button" id="ct-print" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">列印</button> ' +
-    '<button type="button" id="ct-upload" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">上傳呢份合約做正本</button> ' +
+    '<button type="button" id="ct-upload" class="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-xl transition">儲存呢份合約做正本</button> ' +
+    ((state.contractPrefill && state.contractPrefill.tutorId && state.contractPrefill.teacher === d.teacher) ?
+    '<button type="button" id="ct-goto-rule" class="px-4 py-2 bg-amber-50 border border-amber-300 text-amber-800 text-sm font-medium rounded-xl transition">同步計糧規則（新增規則）</button> ' : '') +
     '<span class="text-xs text-slate-500 self-center" id="ct-upload-status"></span></div>';
-  if (st) st.textContent = '已按公司正本格式生成預覽，請核對。';
+  if (st) st.textContent = '已按公司正本格式生成預覽，請核對。' + (!d.idNo ? '注意：ID/passport number 未填，合約嗰格係空白底線。' : '') + (!d.effective ? '注意：生效日期未填，合約日期係空白底線。' : '');
   $('ct-word').addEventListener('click', function () { downloadContractWord(d); });
   $('ct-pdf').addEventListener('click', function () { downloadContractPdf(d); });
   $('ct-print').addEventListener('click', function () {
@@ -4545,9 +4572,11 @@ function generateContract() {
     }, 500);
   });
   $('ct-upload').addEventListener('click', function () {
-    var ust = $('ct-upload-status');
-    if (ust) ust.textContent = '請先撳「下載 PDF」將合約存做 PDF，然後去「全部老師資料」撳入嗰位老師，喺「合約檔案（正本）」上傳嗰個 PDF。';
-    switchTab('tutors');
+    saveGeneratedContract(d, $('ct-upload-status'));
+  });
+  var ruleBtn = $('ct-goto-rule');
+  if (ruleBtn) ruleBtn.addEventListener('click', function () {
+    if (state.contractPrefill && state.contractPrefill.tutorId) openRuleModal(state.contractPrefill.tutorId);
   });
 }
 
