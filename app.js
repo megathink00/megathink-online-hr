@@ -1840,7 +1840,9 @@ function renderTeacherDetail(t, priv, contractsRes) {
   if (t.contractEffectiveDate) html += '<p class="text-xs text-slate-500 mt-1">合約生效日期：' + esc(t.contractEffectiveDate) + '</p>';
   html += '<p class="text-xs text-slate-500 mt-2">網上堂分成以扣除手續費後嘅實收金額計；實體堂唔扣手續費。</p>';
   if (session.role === 'HR') {
-    html += '<button type="button" id="contract-edit-toggle" class="mt-3 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">修改合約</button>' +
+    html += '<button type="button" id="contract-edit-toggle" class="mt-3 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">修改合約</button> ' +
+      '<button type="button" id="contract-new-btn" class="mt-3 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-xl transition">出新合約</button>' +
+      '<p class="text-xs text-slate-500 mt-1">改完合約資料，撳「出新合約」即去出合約頁，老師名／英文名／戶口名／生效日期同合約分成會預填好，核對後生成 Word／PDF。</p>' +
       '<div id="contract-edit-form" hidden class="mt-3 bg-white border border-slate-200 rounded-xl p-4 space-y-3">' +
       '<p class="text-xs text-slate-600">HR 自己改、自己儲存即生效，唔使經後台。改嘅係合約資料（科目／分成逐行／生效日期）；<strong>計糧規則本身唔會自動改</strong>——如果改咗分成比例，儲存後請同步去「新增規則」改規則，先影響計糧。</p>' +
       '<label class="block text-xs font-semibold text-slate-700">科目（用、分隔，例如 Science、Chemistry、Biology）' +
@@ -1942,6 +1944,15 @@ function renderTeacherDetail(t, priv, contractsRes) {
   var ceToggle = $('contract-edit-toggle');
   if (ceToggle) ceToggle.addEventListener('click', function () {
     var form = $('contract-edit-form'); if (form) form.hidden = !form.hidden;
+  });
+  var newContractBtn = $('contract-new-btn');
+  if (newContractBtn) newContractBtn.addEventListener('click', function () {
+    // 用最新改緊／已儲存嘅合約資料預填出合約頁，HR 核對先生成。
+    var linesEl = $('ce-lines'), effEl = $('ce-effective');
+    var lines = linesEl ? linesEl.value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean) : splitDetailLines;
+    var eff = effEl ? effEl.value : (t.contractEffectiveDate || '');
+    state.contractPrefill = buildContractPrefill(t, priv, lines, eff);
+    switchTab('contracts');
   });
   var ceCancel = $('ce-cancel');
   if (ceCancel) ceCancel.addEventListener('click', function () { $('contract-edit-form').hidden = true; });
@@ -3723,6 +3734,19 @@ var CONTRACT_SUBJECTS = [
   '小學科學', '中學科學', '化學', '生物', '物理', '人文', '常識', '其他'
 ];
 
+// 老師詳細頁「出新合約」預填：英文名／戶口名用私人資料戶口名，冇就用糧單名；
+// 合約分成逐行入薪酬補充，HR 核對修改後先生成，唔自動生成。
+function buildContractPrefill(t, priv, lines, effective) {
+  var bankName = (priv && priv.bankAccountName) || '';
+  return {
+    teacher: (t && t.payslipName) || '',
+    idname: bankName || (t && t.payslipName) || '',
+    bankName: bankName,
+    effective: effective || (t && t.contractEffectiveDate) || '',
+    manualLines: (lines || []).map(function (x) { return String(x).trim(); }).filter(Boolean)
+  };
+}
+
 function renderContracts() {
   var v = viewEl(
     '<h2 class="text-base font-bold text-slate-900 flex items-center gap-2"><i data-lucide="file-signature" class="w-5 h-5 text-indigo-600"></i> 出合約</h2>' +
@@ -3782,6 +3806,24 @@ function renderContracts() {
   }
   manualBox.appendChild(manualRow());
   $('ct-add-manual').addEventListener('click', function () { manualBox.appendChild(manualRow()); });
+  // 由老師詳細頁「出新合約」過嚟：預填一次，HR 核對先生成 Word／PDF。
+  if (state.contractPrefill) {
+    var pf = state.contractPrefill;
+    state.contractPrefill = null;
+    $('ct-teacher').value = pf.teacher || '';
+    $('ct-idname').value = pf.idname || '';
+    $('ct-bankname').value = pf.bankName || '';
+    $('ct-effective').value = pf.effective || '';
+    if ((pf.manualLines || []).length) {
+      manualBox.innerHTML = '';
+      pf.manualLines.forEach(function (line) {
+        var row = manualRow();
+        row.querySelector('.ct-manual').value = line;
+        manualBox.appendChild(row);
+      });
+    }
+    $('ct-status').textContent = '已預填 ' + (pf.teacher || '') + ' 嘅合約資料（合約分成已逐行入薪酬補充），請核對科目計法、身份證號碼同戶口號碼後，撳「生成合約（預覽）」。';
+  }
   $('ct-generate').addEventListener('click', generateContract);
   // Sanko 固定堂費讀即時值（出合約頁係 HR 專用，getTeachers 一定攞到；攞唔到就用預設 $300）。
   api('getTeachers', {}).then(function (data) {
