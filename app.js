@@ -983,6 +983,13 @@ function issueCenterHtml(data, isHr) {
       esc(it.message || '') + (it.person ? '（' + esc(it.person) + '）' : '') +
       (it.impactAmount != null ? ' · 影響 ' + money2(it.impactAmount) : '') +
       ' · ' + esc(it.statusLabel || '') + '</span>';
+    if (isHr && !resolved && it.type === 'missing-subject-rule' && it.prefill) {
+      html += '<div class="flex flex-wrap items-center gap-2 mt-2">' +
+        '<span class="text-xs font-semibold">入 ' + esc(it.prefill.subject || '') + ' 分成（老師 %）：</span>' +
+        '<input type="number" min="1" max="100" step="1" placeholder="例如 70" data-subject-split="' + esc(it.id) + '" class="w-24 px-2 py-1.5 border border-slate-300 rounded-lg text-sm bg-white">' +
+        '<button type="button" data-center-add-rule="' + esc(it.id) + '" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg">儲存分成（即生效）</button>' +
+        '<span class="text-[11px] text-slate-500">預填：' + esc(it.prefill.tutor) + '／' + esc(it.prefill.course) + '／$' + esc(it.prefill.feePerLesson) + '。唔會估比例，入幾多計幾多；儲存後再上傳嗰個月。</span></div>';
+    }
     if (isHr && !data.locked) {
       html += '<span class="flex items-center gap-1.5 shrink-0">';
       if (!resolved) {
@@ -1016,6 +1023,31 @@ function bindIssueCenter(sec, data) {
         showToast('警示已刪除，計糧數不變，全月總數 ' + money(res.grandTotal) + '。');
         loadMonthData(data.month, true).then(renderDashboardBody);
       }).catch(function (e) { btn.disabled = false; alert('刪除失敗：' + e.message); });
+    });
+  });
+  sec.querySelectorAll('[data-center-add-rule]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-center-add-rule');
+      var it = ((data.issueCenter && data.issueCenter.items) || []).filter(function (x) { return x.id === id; })[0];
+      var inp = sec.querySelector('[data-subject-split="' + id + '"]');
+      var pct = inp ? Number(inp.value) : NaN;
+      if (!it || !it.prefill) return;
+      if (!isFinite(pct) || pct <= 0 || pct > 100) { alert('請入分成 %（1–100），系統唔會估比例。'); return; }
+      if (!confirm('確定儲存：' + it.prefill.tutor + ' ' + (it.prefill.subject || '') + ' 老師 ' + pct + '%（課程 ' + it.prefill.course + '，$' + it.prefill.feePerLesson + '／堂）？儲存即生效，之後再上傳嗰個月就計到。')) return;
+      btn.disabled = true;
+      api('upsertRule', { rule: { tutor: it.prefill.tutor, course: it.prefill.course,
+        subject: it.prefill.subject, feePerLesson: it.prefill.feePerLesson,
+        packageLessons: it.prefill.packageLessons || 1, kind: 'fixed-split',
+        fixedSplit: pct / 100, channel: 'online', effectiveFrom: data.month,
+        hasContract: true, countsTowardMaths: 0,
+        note: 'HR 喺問題中心入 ' + (it.prefill.subject || '') + ' 分成' } })
+      .then(function () {
+        return api('resolveCenterIssue', { month: data.month, issueId: id,
+          note: '已入 ' + (it.prefill.subject || '') + ' 分成 ' + pct + '%' }).catch(function () { return null; });
+      }).then(function () {
+        showToast('已儲存 ' + it.prefill.tutor + ' ' + (it.prefill.subject || '') + ' 分成 ' + pct + '%，即生效。請再上傳嗰個月報表。');
+        loadMonthData(data.month, true).then(renderDashboardBody);
+      }).catch(function (e) { btn.disabled = false; alert('儲存失敗：' + e.message); });
     });
   });
   sec.querySelectorAll('[data-center-goto]').forEach(function (btn) {
@@ -1795,7 +1827,7 @@ function renderTeacherDetail(t, priv, contractsRes) {
       parsedContractLines = c.note.replace('合約分成：', '').split('；').filter(Boolean);
     }
   });
-  var splitDetailLines = parsedContractLines.length ? parsedContractLines : (t.contractSplitDetail || []);
+  var splitDetailLines = (t.contractSplitDetail && t.contractSplitDetail.length) ? t.contractSplitDetail : parsedContractLines; // HR 改過嘅合約分成優先顯示
   if (splitDetailLines.length) {
     html += '<ul class="list-disc pl-5 text-sm text-slate-700 mt-2 space-y-1">' +
       splitDetailLines.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') +
@@ -1805,7 +1837,25 @@ function renderTeacherDetail(t, priv, contractsRes) {
   } else {
     html += '<p class="text-sm text-slate-500 mt-2">未入合約分成詳細資料。請上傳合約正本，或者將合約俾 Muse 認資料後入返。</p>';
   }
-  html += '<p class="text-xs text-slate-500 mt-2">網上堂分成以扣除手續費後嘅實收金額計；實體堂唔扣手續費。</p></div>';
+  if (t.contractEffectiveDate) html += '<p class="text-xs text-slate-500 mt-1">合約生效日期：' + esc(t.contractEffectiveDate) + '</p>';
+  html += '<p class="text-xs text-slate-500 mt-2">網上堂分成以扣除手續費後嘅實收金額計；實體堂唔扣手續費。</p>';
+  if (session.role === 'HR') {
+    html += '<button type="button" id="contract-edit-toggle" class="mt-3 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">修改合約</button>' +
+      '<div id="contract-edit-form" hidden class="mt-3 bg-white border border-slate-200 rounded-xl p-4 space-y-3">' +
+      '<p class="text-xs text-slate-600">HR 自己改、自己儲存即生效，唔使經後台。改嘅係合約資料（科目／分成逐行／生效日期）；<strong>計糧規則本身唔會自動改</strong>——如果改咗分成比例，儲存後請同步去「新增規則」改規則，先影響計糧。</p>' +
+      '<label class="block text-xs font-semibold text-slate-700">科目（用、分隔，例如 Science、Chemistry、Biology）' +
+      '<input id="ce-subjects" type="text" value="' + esc((t.subjects || []).join('、')) + '" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></label>' +
+      '<label class="block text-xs font-semibold text-slate-700">合約分成（每行一項，例如：Biology 老師 70%）' +
+      '<textarea id="ce-lines" rows="5" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">' + esc(splitDetailLines.join('\n')) + '</textarea></label>' +
+      '<label class="block text-xs font-semibold text-slate-700">合約生效日期' +
+      '<input id="ce-effective" type="date" value="' + esc(t.contractEffectiveDate || ((t.contracts && t.contracts[0] && t.contracts[0].effectiveDate) || '')) + '" class="mt-1 px-3 py-2 border border-slate-300 rounded-lg text-sm"></label>' +
+      '<div class="flex flex-wrap items-center gap-2">' +
+      '<button type="button" id="ce-save" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">儲存合約修改</button>' +
+      '<button type="button" id="ce-cancel" class="px-4 py-2 bg-white border border-slate-300 text-slate-700 text-sm font-medium rounded-xl transition">取消</button>' +
+      '<button type="button" id="ce-goto-rule" class="px-4 py-2 bg-amber-50 border border-amber-300 text-amber-800 text-sm font-medium rounded-xl transition">同步改計糧規則（新增規則）</button>' +
+      '<span class="text-xs text-slate-500" id="ce-status"></span></div></div>';
+  }
+  html += '</div>';
 
   // 離職開關
   html += '<p class="text-sm mt-4"><strong>標記離職／恢復在職：</strong> ' +
@@ -1840,20 +1890,25 @@ function renderTeacherDetail(t, priv, contractsRes) {
     '<span class="text-xs text-slate-500" id="teacher-fixed-status"></span>' +
     '<br><span class="text-xs text-slate-500">留空金額＝取消固定月薪（之後按堂計）。生效月留空＝自動（有入職日期用入職月，否則用設定嗰個月）。改完只影響之後計嘅月份；已鎖定／已入表嘅月份唔會自動重計，要重開月份再重計。固定月薪計入月總同年度總數（online）。</span></p>';
 
-  // 敏感資料（只限 HR）
-  html += '<h4 class="text-sm font-bold text-slate-900 mt-5">敏感資料（只限 HR，唔會顯示俾董事）</h4>' +
-    '<p class="text-xs text-slate-500">身份證、銀行戶口、地址、出生日期等個人資料絕對唔可以俾第二個系統／其他人；呢度只係 HR 人手核對後逐位填。</p>' +
-    '<table class="w-full text-left border-collapse text-xs sm:text-sm mt-2"><tbody>';
-  Object.keys(PRIVATE_FIELD_LABELS).forEach(function (f) {
-    var val = priv[f];
-    html += '<tr class="border-b border-slate-100"><th class="py-2 px-2 w-48 text-slate-600 font-medium">' + esc(PRIVATE_FIELD_LABELS[f]) + '</th><td class="py-2 px-2">' +
-      '<input type="' + (f === 'hkid' || f === 'bankAccountNumber' || f === 'spouseId' ? 'password' : 'text') +
-      '" data-priv-field="' + esc(f) + '" value="' + esc(val == null ? '' : val) + '" placeholder="未填" class="w-full max-w-md px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm">' +
-      (val ? ' <span class="text-xs text-slate-400">已填</span>' : ' <span class="text-xs text-slate-400">未填</span>') + '</td></tr>';
-  });
-  html += '</tbody></table>' +
-    '<button type="button" id="priv-save" class="mt-3 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">儲存敏感資料</button> ' +
-    '<span class="text-xs text-slate-500" id="priv-save-status"></span>';
+  // 敏感資料（只限 HR，2026-12-31）：HR 睇到完整資料、自己改自己儲存；
+  // 預設顯示，可撳「遮住」；董事唔渲染呢區，後端亦 HR-only，糧單唔顯示。
+  if (session.role === 'HR') {
+    html += '<h4 class="text-sm font-bold text-slate-900 mt-5">私人資料（只限 HR，董事睇唔到，糧單唔顯示）</h4>' +
+      '<p class="text-xs text-slate-500">戶口名、戶口號碼、身份證、地址、出生日期、電話、電郵完整顯示俾 HR 核對，改完撳儲存即生效。旁邊有人就撳「遮住」。</p>' +
+      '<button type="button" id="priv-toggle" class="mt-2 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium rounded-lg transition">遮住敏感資料</button>' +
+      '<table class="w-full text-left border-collapse text-xs sm:text-sm mt-2"><tbody>';
+    Object.keys(PRIVATE_FIELD_LABELS).forEach(function (f) {
+      var val = priv[f];
+      var sensitive = (f === 'hkid' || f === 'bankAccountNumber' || f === 'spouseId');
+      html += '<tr class="border-b border-slate-100"><th class="py-2 px-2 w-48 text-slate-600 font-medium">' + esc(PRIVATE_FIELD_LABELS[f]) + '</th><td class="py-2 px-2">' +
+        '<input type="text" autocomplete="off" data-priv-field="' + esc(f) + '"' + (sensitive ? ' data-priv-sensitive="1"' : '') +
+        ' value="' + esc(val == null ? '' : val) + '" placeholder="未填" class="w-full max-w-md px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm">' +
+        (val ? ' <span class="text-xs text-slate-400">已填</span>' : ' <span class="text-xs text-slate-400">未填</span>') + '</td></tr>';
+    });
+    html += '</tbody></table>' +
+      '<button type="button" id="priv-save" class="mt-3 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl transition">儲存私人資料</button> ' +
+      '<span class="text-xs text-slate-500" id="priv-save-status"></span>';
+  }
 
   // 合約正本
   var files = contractsRes.files || [];
@@ -1884,7 +1939,42 @@ function renderTeacherDetail(t, priv, contractsRes) {
   html += '</div>';
   box.innerHTML = html;
 
-  $('priv-save').addEventListener('click', function () {
+  var ceToggle = $('contract-edit-toggle');
+  if (ceToggle) ceToggle.addEventListener('click', function () {
+    var form = $('contract-edit-form'); if (form) form.hidden = !form.hidden;
+  });
+  var ceCancel = $('ce-cancel');
+  if (ceCancel) ceCancel.addEventListener('click', function () { $('contract-edit-form').hidden = true; });
+  var ceRule = $('ce-goto-rule');
+  if (ceRule) ceRule.addEventListener('click', function () { openRuleModal(t.id); });
+  var ceSave = $('ce-save');
+  if (ceSave) ceSave.addEventListener('click', function () {
+    var subjects = $('ce-subjects').value.split(/[,、，]/).map(function (x) { return x.trim(); }).filter(Boolean);
+    var lines = $('ce-lines').value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
+    var eff = $('ce-effective').value || '';
+    var st = $('ce-status');
+    if (!subjects.length) { st.textContent = '科目唔可以空白。'; return; }
+    if (!lines.length) { st.textContent = '合約分成最少一行。'; return; }
+    if (!confirm('確定儲存 ' + t.payslipName + ' 合約修改？科目：' + subjects.join('、') + '；分成：' + lines.join('；') + (eff ? '；生效 ' + eff : '') + '。\n注意：計糧規則本身唔會自動改，改咗比例要同步去「新增規則」改。')) return;
+    ceSave.disabled = true; st.textContent = '儲存緊…';
+    api('updateTeacherContract', { tutorId: t.id, subjects: subjects,
+      contractSplitDetail: lines, contractEffectiveDate: eff }).then(function (res) {
+      (teachersCache.teachers || []).forEach(function (x) {
+        if (x.id === t.id) { x.subjects = res.subjects; x.contractSplitDetail = res.contractSplitDetail; x.contractEffectiveDate = res.contractEffectiveDate; }
+      });
+      t.subjects = res.subjects; t.contractSplitDetail = res.contractSplitDetail; t.contractEffectiveDate = res.contractEffectiveDate;
+      showToast('合約已儲存，即時更新。記得同步改計糧規則（如改咗比例）。');
+      filterTeachers(); loadTeacherDetail(t.id);
+    }).catch(function (e) { ceSave.disabled = false; st.textContent = '儲存失敗：' + e.message + '（已填資料保留）'; });
+  });
+
+  var privToggle = $('priv-toggle');
+  if (privToggle) privToggle.addEventListener('click', function () {
+    var hide = privToggle.textContent.indexOf('遮住') === 0;
+    box.querySelectorAll('[data-priv-sensitive]').forEach(function (inp) { inp.type = hide ? 'password' : 'text'; });
+    privToggle.textContent = hide ? '顯示敏感資料' : '遮住敏感資料';
+  });
+  if ($('priv-save')) $('priv-save').addEventListener('click', function () {
     var fields = {};
     box.querySelectorAll('[data-priv-field]').forEach(function (inp) {
       fields[inp.getAttribute('data-priv-field')] = inp.value;
@@ -3075,6 +3165,16 @@ function parseTpSheet(aoa, month) {
 
 // 由課程名抽學費同套票堂數：「HKD250/lesson」→ 250；「12 lessons」→ 12。
 // 冇「N lessons」嗰啲（例如 Mock）當 1 堂套票。
+// 課程名識別科目：IAL/AL Biology-...-HKD900/lesson → Biology。只識別，唔估分成。
+function parseCourseSubject(course) {
+  var subjects = ['Biology','Chemistry','Physics','Maths','Math','English','Chinese','Science','Humanities','Economics','General Studies','Geography','History','Accounting','Business'];
+  for (var i = 0; i < subjects.length; i++) {
+    if (new RegExp('\\b' + subjects[i].replace(' ', '\\s+') + '\\b', 'i').test(String(course || ''))) {
+      return subjects[i] === 'Math' ? 'Maths' : subjects[i];
+    }
+  }
+  return null;
+}
 function parseCourseFee(course) {
   var fee = null, pkg = 1;
   var fm = String(course || '').match(/HKD\s*(\d+(?:\.\d+)?)\s*\/\s*lesson/i);
@@ -3592,8 +3692,9 @@ function submitUpload() {
       }).join('') + '</ul>';
     }
     if (d.missingRules && d.missingRules.length) {
-      html += '<p class="mt-2 font-medium">搵唔到分成規則（請 HR 按合約加入規則先再上傳）：</p><ul class="list-disc pl-5 text-xs">' + d.missingRules.map(function (r) {
-        return '<li>' + esc(r.tutor || '') + ' — ' + esc(r.course || '') +
+      html += '<p class="mt-2 font-medium">搵唔到分成規則（已入問題中心預填，去總覽問題中心入分成 % 儲存，之後再上傳）：</p><ul class="list-disc pl-5 text-xs">' + d.missingRules.map(function (r) {
+        var subj = r.subject || parseCourseSubject(r.course);
+        return '<li>' + esc(r.tutor || '') + (subj ? ' 教 <strong>' + esc(subj) + '</strong>' : '') + ' — ' + esc(r.course || '') +
           (r.feePerLesson != null ? '（$' + fmt(r.feePerLesson) + '／堂）' : '') + '</li>';
       }).join('') + '</ul>';
     }
