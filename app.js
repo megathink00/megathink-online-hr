@@ -5001,11 +5001,42 @@ function printClaimMonth(month) {
   w.focus();
   setTimeout(function () { w.print(); }, 300);
 }
+// 清潔服務月份：支薪表跟服務月份，唔跟 Claim 入數日期月份。
+// 例：記錄日期 2026-12-01、用途「清潔費(2026年11月)」，支薪表係 2026 年 11 月，
+// 星期六用 11 月 7/14/21/28 日。用途抽唔到先用傳入月份（報告／所選月份）做後備。
+function cleaningServiceMonth(rec, fallbackMonth) {
+  function validMonth(y, m) {
+    y = Number(y); m = Number(m);
+    return y >= 2000 && y <= 2100 && m >= 1 && m <= 12
+      ? y + '-' + String(m).padStart(2, '0') : '';
+  }
+  if (rec && (rec.serviceMonth || rec.cleaningMonth)) {
+    var explicit = String(rec.serviceMonth || rec.cleaningMonth);
+    var ep = explicit.match(/^(20\d{2})[-/](1[0-2]|0?[1-9])$/);
+    if (ep && validMonth(ep[1], ep[2])) return validMonth(ep[1], ep[2]);
+  }
+  var desc = String((rec && rec.description) || '');
+  var ym = desc.match(/(20\d{2})\s*年\s*(1[0-2]|0?[1-9])\s*月/) ||
+    desc.match(/(20\d{2})[-/](1[0-2]|0[1-9])(?![-/]?\d)/);
+  if (ym && validMonth(ym[1], ym[2])) return validMonth(ym[1], ym[2]);
+  var onlyMonth = desc.match(/清潔費[^0-9]{0,6}(1[0-2]|0?[1-9])\s*月/);
+  if (onlyMonth) {
+    var base = String((rec && (rec.date || rec.month)) || fallbackMonth || '');
+    var bp = base.match(/^(20\d{2})[-/](1[0-2]|0?[1-9])/);
+    if (bp) {
+      var serviceYear = Number(bp[1]);
+      if (Number(onlyMonth[1]) > Number(bp[2])) serviceYear -= 1;
+      if (validMonth(serviceYear, onlyMonth[1])) return validMonth(serviceYear, onlyMonth[1]);
+    }
+  }
+  return fallbackMonth;
+}
 // 清潔支薪表成頁（整合 PDF 同報告 PDF 共用，唔重複寫兩份）
 // 版面跟用戶原表（2027-01-02 截圖）整靚：公司名大字置中、標題置中、
 // 工作日期／名稱／薪金／收款人簽署四欄、簽署欄夠闊夠高、銀碼右齊加 $
-// 同千位、合共粗體、月份同 Claim 編號標示。rec 可選，俾編號顯示。
+// 同千位、合共粗體、服務月份同 Claim 編號標示。rec 可選，俾編號同服務月份。
 function cleaningSheetHtml(month, rec) {
+  month = cleaningServiceMonth(rec, month);
   var sats = cleaningSaturdays(month);
   var claimNo = rec ? claimNoDisplay(rec) : '';
   function dmy(iso) {
@@ -5032,7 +5063,7 @@ function cleaningSheetHtml(month, rec) {
     '<th style="' + td + ';background:#f1f5f9;text-align:center;width:22%">名稱</th>' +
     '<th style="' + td + ';background:#f1f5f9;text-align:center;width:16%">薪金</th>' +
     '<th style="' + td + ';background:#f1f5f9;text-align:center;width:38%">收款人簽署</th></tr></thead><tbody>' +
-    row(dmy(month + '-01'), 'bikiyeung（固定）', 7000) +
+    row(dmy(month + '-01'), 'bikiyeung', 7000) +
     sats.map(function (d) { return row(dmy(d) + '（星期六）', 'bikiyeung', 200); }).join('') +
     '<tr style="background:#f8fafc"><td colspan="2" style="' + td + ';text-align:right;font-weight:bold;font-size:13pt">合共</td>' +
     '<td style="' + td + ';text-align:right;font-weight:bold;font-size:13pt">' + money(cleaningFee(month)) + '</td>' +
@@ -5947,7 +5978,7 @@ function bindClaimsEvents(month) {
       }).join('') + '<tr><td colspan="5" class="py-1 px-2 font-bold">總額</td>' +
       '<td class="py-1 px-2 text-right font-bold">' + money2(total) + '</td></tr></tbody></table>' +
       (hasCleaning ? '<div class="mt-3 text-sm bg-slate-50 rounded-lg p-3"><strong>清潔支薪表（' + esc(month) + '）</strong>' +
-        '<div>' + esc(month) + '-01 bikiyeung（固定）$7,000</div>' +
+        '<div>' + esc(month) + '-01 bikiyeung $7,000</div>' +
         sats.map(function (d) { return '<div>' + d + '（星期六）bikiyeung $200</div>'; }).join('') +
         '<div class="font-bold">合共 ' + money2(cleaningFee(month)) + '</div></div>' : '') +
       '<p class="text-xs text-slate-500 mt-2">確認無誤先提交俾 Edward 批；提交後記錄鎖定，退回先改得。</p>' +
