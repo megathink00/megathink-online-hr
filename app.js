@@ -3740,7 +3740,10 @@ var CONTRACT_SUBJECTS = [
 // 合約分成行自動對科目及計法（例 S1-S6 AL Biology…70% → 生物／固定70%），
 // 對唔到先留薪酬補充，HR 核對修改後先生成，唔自動生成、唔留預設錯科。
 function parseContractSplitLine(line) {
-  var raw = String(line || '').trim();
+  var raw = String(line || '').trim()
+    // 合約分成行前綴（例「合約（2026-11-11 生效）：」「網上合約（…生效）：」）
+    // 係檔案標籤唔係合約內容，剝走先對科目，唔好漏入薪酬節。
+    .replace(/^[^：:]{0,30}合約[^：:]{0,30}[：:]\s*/, '');
   if (!raw) return null;
   var lower = raw.toLowerCase();
   var secondary = /中學|secondary|\bs[1-6]\b|s1\s*[-–]\s*s6|\bal\b|ial|igcse|gcse|a[-\s]?level/.test(lower);
@@ -3780,6 +3783,9 @@ function parseContractSplitLine(line) {
   if (method === 'hourly' || method === 'fixedamount') note = raw;
   // 科目名稱自由文字：預填完整分成行（只刪分成%同「老師」），HR 可改，合約用呢個名。
   var subjectName = raw.replace(/(\d+(?:\.\d+)?)\s*%/g, '').replace(/老師|teacher/gi, '')
+    // 累進/分成細節（≤15 堂、16–35 堂…）係計法唔係科目名，薪酬節另有表列明
+    .replace(/累進分成.*$/, '').replace(/累進.*$/, '')
+    .replace(/[≤<]\s*\d+\s*堂.*$/, '').replace(/\d+\s*[-–—]\s*\d+\s*堂.*$/, '')
     .replace(/[\s,，、;；:：]+$/, '').replace(/\s{2,}/g, ' ').trim();
   if (method !== 'hourly' && method !== 'fixedamount') note = '';
   return { subject: subject, subjectName: subjectName, method: method, note: note };
@@ -3789,7 +3795,9 @@ function buildContractPrefill(t, priv, lines, effective) {
   var subjectLines = [], manualLines = [];
   (lines || []).map(function (x) { return String(x).trim(); }).filter(Boolean).forEach(function (line) {
     var parsed = parseContractSplitLine(line);
-    if (parsed) subjectLines.push(parsed); else manualLines.push(line);
+    if (parsed) subjectLines.push(parsed);
+    // 純標籤行（合約生效標題等）唔係薪酬內容，唔入薪酬補充
+    else if (!/合約.*生效|生效日期/.test(line)) manualLines.push(line);
   });
   return {
     tutorId: (t && t.id) || '',
@@ -4038,7 +4046,7 @@ function buildContractHtml(d) {
   }).join(', ');
   return '<div class="contract-doc" id="contract-doc">' + contractLetterheadHtml('online') +
     '<h3>Self Employed Contract</h3>' +
-    '<p><strong>THIS CONTRACT</strong> is made this ' + (d.effective ? fill(dt.day) : dt.day) +
+    '<p><strong>**THIS CONTRACT*</strong> is made this ' + (d.effective ? fill(dt.day) : dt.day) +
     ' day of ' + (d.effective ? fill(dt.monthYear) : dt.monthYear) +
     ', by and between Think.Math Group Limited (hereinafter "School"), and ID name ' +
     fill(d.idname || d.teacher) + ', Country ' + fill(d.country || 'HONG KONG') +
@@ -4473,7 +4481,8 @@ function downloadContractPdf(d) {
   html2canvas(node, { scale: 2, useCORS: true, backgroundColor: '#ffffff' })
     .then(function (canvas) {
       var pdf = new window.jspdf.jsPDF('p', 'mm', 'a4');
-      var pageHpx = canvas.width * 297 / 210, y = 0, first = true, pageNo = 0;
+      // 每頁底部預留 12mm 俾頁碼，正文切點唔入頁腳區，頁碼唔壓正文
+      var pageHpx = canvas.width * 285 / 210, y = 0, first = true, pageNo = 0;
       var ctx = canvas.getContext('2d');
       while (y < canvas.height) {
         var cut = Math.min(y + pageHpx, canvas.height);
