@@ -4954,7 +4954,7 @@ function claimReceiptFileNameDisplay(rec) {
 }
 var CLAIM_RECEIPT_FOLDER_PATH = 'megathink00 Drive「AI 糧單& APP」> claim > receipts';
 // 每月 Claim 表（獨立列印）：該月全部 claim 人，編號／日期／claim人／類別／
-// 用途／商戶／銀碼／狀態＋總額＋每位小計；duplicate-excluded 唔入表唔入總額。
+// 用途／商戶／銀碼＋總額＋每位小計（用戶2027-01-02：唔要狀態欄）；duplicate-excluded 唔入表唔入總額。
 function claimMonthRecords(records, month) {
   return (records || []).filter(function (r) {
     return r.month === month && r.status !== 'duplicate-excluded';
@@ -4964,7 +4964,7 @@ function claimMonthRecords(records, month) {
     return ka.localeCompare(kb);
   });
 }
-function claimMonthPrintHtml(records, month) {
+function claimMonthTableHtml(records, month) {
   var recs = claimMonthRecords(records, month);
   var total = recs.reduce(function (sum, r) { return sum + Number(r.amount || 0); }, 0);
   var byClaimant = {};
@@ -4972,24 +4972,26 @@ function claimMonthPrintHtml(records, month) {
   var rows = recs.map(function (r) {
     return '<tr><td>' + esc(claimNoDisplay(r)) + '</td><td>' + esc(r.date || '待確認') + '</td><td>' +
       esc(r.claimant) + '</td><td>' + esc(r.category) + '</td><td>' + esc(r.description) + '</td><td>' +
-      esc(r.merchant || '') + '</td><td style="text-align:right">' + money2(r.amount) + '</td><td>' +
-      esc(r.status) + '</td></tr>';
+      esc(r.merchant || '') + '</td><td style="text-align:right">' + money2(r.amount) + '</td></tr>';
   }).join('');
+  return '<h1>Think.Math Group Limited</h1><h2>' + esc(monthLabel(month)) + ' Claim 表（全部 Claim 人）</h2>' +
+    '<table><thead><tr><th>編號</th><th>日期</th><th>Claim人</th><th>類別</th><th>用途</th><th>商戶</th>' +
+    '<th style="text-align:right">銀碼</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="7">呢個月冇 Claim 記錄。</td></tr>') +
+    '<tr class="total"><td colspan="6">總額（共 ' + recs.length + ' 筆）</td>' +
+    '<td style="text-align:right">' + money2(total) + '</td></tr></tbody></table>' +
+    '<p>' + CLAIMANTS.filter(function (c) { return byClaimant[c]; }).map(function (c) {
+      return esc(c) + ' 小計 ' + money2(byClaimant[c]);
+    }).join('　·　') + '</p>';
+}
+function claimMonthPrintHtml(records, month) {
   return '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">' +
     '<title>' + esc(month) + ' Claim 表</title><style>' +
     '@page{size:A4;margin:15mm}body{font-family:sans-serif;color:#111;font-size:11pt}' +
     'h1{font-size:18pt;margin:0}h2{font-size:14pt;margin:4px 0 12px}' +
     'table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:5px 6px;text-align:left;vertical-align:top}' +
     'th{background:#f1f5f9}.total{font-weight:bold}</style></head><body>' +
-    '<h1>Think.Math Group Limited</h1><h2>' + esc(monthLabel(month)) + ' Claim 表（全部 Claim 人）</h2>' +
-    '<table><thead><tr><th>編號</th><th>日期</th><th>Claim人</th><th>類別</th><th>用途</th><th>商戶</th>' +
-    '<th style="text-align:right">銀碼</th><th>狀態</th></tr></thead><tbody>' +
-    (rows || '<tr><td colspan="8">呢個月冇 Claim 記錄。</td></tr>') +
-    '<tr class="total"><td colspan="6">總額（共 ' + recs.length + ' 筆）</td>' +
-    '<td style="text-align:right">' + money2(total) + '</td><td></td></tr></tbody></table>' +
-    '<p>' + CLAIMANTS.filter(function (c) { return byClaimant[c]; }).map(function (c) {
-      return esc(c) + ' 小計 ' + money2(byClaimant[c]);
-    }).join('　·　') + '</p></body></html>';
+    claimMonthTableHtml(records, month) + '</body></html>';
 }
 function printClaimMonth(month) {
   var html = claimMonthPrintHtml((claimsState.data && claimsState.data.records) || [], month);
@@ -4998,6 +5000,72 @@ function printClaimMonth(month) {
   w.document.open(); w.document.write(html); w.document.close();
   w.focus();
   setTimeout(function () { w.print(); }, 300);
+}
+// 清潔支薪表成頁（整合 PDF 同報告 PDF 共用，唔重複寫兩份）
+// 版面跟用戶原表（2027-01-02 截圖）整靚：公司名大字置中、標題置中、
+// 工作日期／名稱／薪金／收款人簽署四欄、簽署欄夠闊夠高、銀碼右齊加 $
+// 同千位、合共粗體、月份同 Claim 編號標示。rec 可選，俾編號顯示。
+function cleaningSheetHtml(month, rec) {
+  var sats = cleaningSaturdays(month);
+  var claimNo = rec ? claimNoDisplay(rec) : '';
+  function dmy(iso) {
+    var p = String(iso || '').split('-');
+    return p.length === 3 ? Number(p[2]) + '/' + Number(p[1]) + '/' + p[0] : iso;
+  }
+  var td = 'border:1px solid #333;padding:8px 10px;vertical-align:middle;white-space:nowrap';
+  var signTd = td + ';height:1.1cm';
+  function row(date, name, amount) {
+    return '<tr><td style="' + td + ';text-align:center">' + esc(date) + '</td>' +
+      '<td style="' + td + ';text-align:center;white-space:normal">' + esc(name) + '</td>' +
+      '<td style="' + td + ';text-align:right">' + money(amount) + '</td>' +
+      '<td style="' + signTd + '"></td></tr>';
+  }
+  return '<div style="text-align:center;margin-bottom:18px">' +
+    '<div style="font-family:Georgia,serif;font-size:26pt;font-weight:bold;letter-spacing:.5px">Think.Math Group Limited</div>' +
+    '<div style="font-size:19pt;font-weight:bold;margin-top:8px">清潔支薪表</div>' +
+    '<div style="font-size:12pt;margin-top:6px">' + esc(monthLabel(month)) +
+    (claimNo && claimNo !== '—' ? '　·　編號 ' + esc(claimNo) : '') + '</div></div>' +
+    '<table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:12pt">' +
+    '<colgroup><col style="width:24%"><col style="width:22%"><col style="width:16%"><col style="width:38%"></colgroup>' +
+    '<thead><tr>' +
+    '<th style="' + td + ';background:#f1f5f9;text-align:center;width:24%">工作日期</th>' +
+    '<th style="' + td + ';background:#f1f5f9;text-align:center;width:22%">名稱</th>' +
+    '<th style="' + td + ';background:#f1f5f9;text-align:center;width:16%">薪金</th>' +
+    '<th style="' + td + ';background:#f1f5f9;text-align:center;width:38%">收款人簽署</th></tr></thead><tbody>' +
+    row(dmy(month + '-01'), 'bikiyeung（固定）', 7000) +
+    sats.map(function (d) { return row(dmy(d) + '（星期六）', 'bikiyeung', 200); }).join('') +
+    '<tr style="background:#f8fafc"><td colspan="2" style="' + td + ';text-align:right;font-weight:bold;font-size:13pt">合共</td>' +
+    '<td style="' + td + ';text-align:right;font-weight:bold;font-size:13pt">' + money(cleaningFee(month)) + '</td>' +
+    '<td style="' + signTd + '"></td></tr></tbody></table>' +
+    '<p style="font-size:10.5pt;color:#444;margin-top:12px">固定月費 $7,000 ＋ ' + sats.length +
+    ' 個星期六 × $200 ＝ ' + money(cleaningFee(month)) + '</p>';
+}
+// 整合 PDF 計劃（純函數，方便測試）：第一頁 claim 表，之後逐筆一頁；
+// 清潔費（cleaning-sheet）成頁清潔支薪表，唔係寫冇附件；冇收據寫明冇附件。
+function claimIntegratedPdfPlan(records, month) {
+  var recs = claimMonthRecords(records, month);
+  var pages = [{ kind: 'table', month: month, count: recs.length,
+    total: recs.reduce(function (sum, r) { return sum + Number(r.amount || 0); }, 0) }];
+  recs.forEach(function (r) {
+    var kind = r.receiptFileId === 'cleaning-sheet' ? 'cleaning'
+      : r.receiptFileId ? 'receipt' : 'none';
+    pages.push({ kind: kind, recordId: r.id, claimNo: claimNoDisplay(r),
+      claimant: r.claimant, amount: Number(r.amount || 0),
+      fileName: kind === 'receipt' ? claimReceiptFileNameDisplay(r) : kind === 'cleaning' ? '清潔支薪表' : '冇附件' });
+  });
+  return pages;
+}
+function claimIntegratedPdfFileName(month) { return month + '_Claim表連收據整合.pdf'; }
+function claimReceiptPageHeaderHtml(rec) {
+  return '<div style="border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:12px">' +
+    '<strong>編號 ' + esc(claimNoDisplay(rec)) + '</strong>　Claim人：' + esc(rec.claimant) +
+    '　銀碼：' + money2(rec.amount) + '　日期：' + esc(rec.date || '待確認') +
+    '<br>檔名：' + esc(claimReceiptFileNameDisplay(rec) || '冇附件') +
+    '　用途：' + esc(rec.description || '') + (rec.merchant ? '　商戶：' + esc(rec.merchant) : '') + '</div>';
+}
+function claimPdfPageWrap(inner) {
+  return '<div style="width:21cm;min-height:29.7cm;padding:1.5cm;background:#fff;color:#111;' +
+    'font-family:sans-serif;font-size:11pt;box-sizing:border-box">' + inner + '</div>';
 }
 // 草稿（同退回後）先改得刪得；已提交／已批准／歷史記錄鎖定
 function claimRecordEditable(rec, reports) {
@@ -5578,6 +5646,7 @@ function renderClaimsBody(res) {
     '<button type="button" id="cl-audit-export" class="px-3 py-1.5 bg-emerald-600 text-white text-xs rounded-lg">Audit 一鍵包（Excel總表）</button>' +
     '<input type="month" id="cl-print-month" value="' + esc(month) + '" class="px-2 py-1.5 border rounded-lg text-sm" aria-label="列印月份">' +
     '<button type="button" id="cl-print-month-btn" class="px-3 py-1.5 bg-slate-800 text-white text-xs rounded-lg">列印該月 Claim 表（可另存 PDF）</button>' +
+    '<button type="button" id="cl-integrated-pdf-btn" class="px-3 py-1.5 bg-indigo-600 text-white text-xs rounded-lg">下載整合 PDF（Claim 表連收據）</button>' +
     '<span class="text-sm font-medium">共 ' + shown.length + ' 筆　總額 ' + money2(shownTotal) + '</span>' +
     (claimsState.isHR ? '<button type="button" id="cl-batch-delete" class="px-3 py-1.5 bg-rose-100 text-rose-700 text-xs rounded-lg">批量刪除所選草稿</button>' : '') +
     (claimsState.isHR ? '<button type="button" id="cl-rename-receipts" class="px-3 py-1.5 bg-amber-100 text-amber-800 text-xs rounded-lg">整理收據檔名</button>' : '') + '</div>' +
@@ -5585,7 +5654,7 @@ function renderClaimsBody(res) {
     '，檔名格式 CLAIM-編號 CLAIM人 $銀碼（例如 CLAIM-202630 BIKI $2350.jpg），儲存記錄時自動改名。</p>' +
     '<div class="overflow-x-auto mt-3"><table class="w-full text-left text-xs"><thead><tr class="bg-slate-50 text-slate-600">' +
     '<th class="py-2 px-2"></th><th class="py-2 px-2">編號</th><th class="py-2 px-2">日期</th><th class="py-2 px-2">Claim人</th><th class="py-2 px-2">類別</th><th class="py-2 px-2">用途</th>' +
-    '<th class="py-2 px-2">商戶</th><th class="py-2 px-2 text-right">銀碼</th><th class="py-2 px-2">狀態</th><th class="py-2 px-2">收據</th><th class="py-2 px-2">操作</th></tr></thead><tbody>' +
+    '<th class="py-2 px-2">商戶</th><th class="py-2 px-2 text-right">銀碼</th><th class="py-2 px-2">收據</th><th class="py-2 px-2">操作</th></tr></thead><tbody>' +
     shown.map(function (r) {
       var big = Number(r.amount) > 2000 ? ' bg-amber-100' : '';
       var flag = (r.flags && r.flags.length) ? '<div class="text-rose-600">' + esc(r.flags.join('；')) + '</div>' : '';
@@ -5609,7 +5678,7 @@ function renderClaimsBody(res) {
         '<td class="py-1.5 px-2">' + esc(r.claimant) + '</td><td class="py-1.5 px-2">' + esc(r.category) + '</td>' +
         '<td class="py-1.5 px-2">' + esc(r.description) + flag + '</td><td class="py-1.5 px-2">' + esc(r.merchant || '') + '</td>' +
         '<td class="py-1.5 px-2 text-right font-medium">' + money2(r.amount) + '</td>' +
-        '<td class="py-1.5 px-2">' + esc(r.status) + '</td><td class="py-1.5 px-2 whitespace-nowrap">' + receiptBtn + '</td>' +
+        '<td class="py-1.5 px-2 whitespace-nowrap">' + receiptBtn + '</td>' +
         '<td class="py-1.5 px-2 whitespace-nowrap">' + ops + '</td></tr>';
     }).join('') + '</tbody></table></div>' +
     ((data.pendingItems || []).length ? '<p class="text-xs text-rose-600 mt-2">待補明細：' +
@@ -6048,6 +6117,122 @@ function bindClaimsEvents(month) {
     var pm = $('cl-print-month');
     printClaimMonth(pm && pm.value ? pm.value : month);
   });
+  var integratedBtn = $('cl-integrated-pdf-btn');
+  if (integratedBtn) integratedBtn.addEventListener('click', function () {
+    var pm = $('cl-print-month');
+    downloadClaimIntegratedPdf(pm && pm.value ? pm.value : month, integratedBtn);
+  });
+}
+
+
+// 整合 PDF：第一頁該月 Claim 表，之後逐筆收據一頁（頁眉編號/claim人/銀碼/檔名），
+// 圖片直接併入，PDF 附件逐頁 render 併入，Word 抽文字成頁，清潔費成頁清潔支薪表，
+// 冇收據寫明冇附件。收據內容經後端 getReceiptContent 攞（Drive 連結跨域讀唔到）。
+function claimReceiptContentPages(rec, month) {
+  if (rec.receiptFileId === 'cleaning-sheet') {
+    return Promise.resolve([claimPdfPageWrap(claimReceiptPageHeaderHtml(rec) + cleaningSheetHtml(month, rec))]);
+  }
+  if (!rec.receiptFileId) {
+    return Promise.resolve([claimPdfPageWrap(claimReceiptPageHeaderHtml(rec) +
+      '<p style="font-size:14pt">呢筆冇附件收據。</p>')]);
+  }
+  return api('claims', { op: 'getReceiptContent', recordId: rec.id }).then(function (res) {
+    var mime = String(res.mimeType || '');
+    var head = claimReceiptPageHeaderHtml(rec);
+    if (mime.indexOf('image/') === 0) {
+      return [claimPdfPageWrap(head + '<img src="data:' + mime + ';base64,' + res.contentBase64 +
+        '" style="max-width:100%;max-height:24cm;object-fit:contain">')];
+    }
+    var bin = atob(res.contentBase64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (mime === 'application/pdf') {
+      if (!window.pdfjsLib) throw new Error('PDF 工具未載入');
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+      return window.pdfjsLib.getDocument({ data: bytes.buffer }).promise.then(function (pdf) {
+        var out = [], chain = Promise.resolve();
+        for (var pno = 1; pno <= pdf.numPages; pno++) {
+          (function (n) {
+            chain = chain.then(function () {
+              return pdf.getPage(n).then(function (page) {
+                var base = page.getViewport({ scale: 1 });
+                var scale = Math.min(2, 1600 / Math.max(base.width, 1));
+                var vp = page.getViewport({ scale: scale });
+                var canvas = document.createElement('canvas');
+                canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+                return page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise
+                  .then(function () {
+                    out.push(claimPdfPageWrap(head + '<p>附件第 ' + n + '／' + pdf.numPages + ' 頁</p>' +
+                      '<img src="' + canvas.toDataURL('image/jpeg', 0.9) +
+                      '" style="max-width:100%;max-height:23cm;object-fit:contain">'));
+                  });
+              });
+            });
+          })(pno);
+        }
+        return chain.then(function () { return out; });
+      });
+    }
+    if (mime.indexOf('wordprocessingml') !== -1 || /\.docx$/i.test(res.fileName || '')) {
+      if (!window.mammoth) throw new Error('Word 工具未載入');
+      return window.mammoth.extractRawText({ arrayBuffer: bytes.buffer }).then(function (r) {
+        return [claimPdfPageWrap(head + '<pre style="white-space:pre-wrap;font-family:sans-serif">' +
+          esc((r && r.value) || '（Word 附件讀唔到文字）') + '</pre>')];
+      });
+    }
+    return [claimPdfPageWrap(head + '<p style="font-size:14pt">附件格式（' + esc(mime || '未知') +
+      '）唔可以直接併入，請去 ' + esc(CLAIM_RECEIPT_FOLDER_PATH) + ' 開返原檔。</p>')];
+  }).catch(function (e) {
+    return [claimPdfPageWrap(claimReceiptPageHeaderHtml(rec) +
+      '<p style="font-size:14pt;color:#b91c1c">收據讀取失敗：' + esc(e.message) +
+      '。原檔喺 ' + esc(CLAIM_RECEIPT_FOLDER_PATH) + '。</p>')];
+  });
+}
+function downloadClaimIntegratedPdf(month, btn) {
+  if (typeof html2canvas === 'undefined' || !window.jspdf) { alert('PDF工具未載入，請重新整理再試。'); return; }
+  var records = (claimsState.data && claimsState.data.records) || [];
+  var recs = claimMonthRecords(records, month);
+  if (btn) { btn.disabled = true; btn.textContent = '生成整合 PDF 緊…'; }
+  var pages = [claimPdfPageWrap('<style>h1{font-size:18pt;margin:0}h2{font-size:14pt;margin:4px 0 12px}' +
+    'table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:5px 6px;text-align:left;vertical-align:top}' +
+    'th{background:#f1f5f9}.total{font-weight:bold}</style>' + claimMonthTableHtml(records, month))];
+  var chain = Promise.resolve();
+  recs.forEach(function (rec) {
+    chain = chain.then(function () {
+      return claimReceiptContentPages(rec, month).then(function (ps) { pages = pages.concat(ps); });
+    });
+  });
+  chain.then(function () {
+    var host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.appendChild(host);
+    var pdf = new window.jspdf.jsPDF('p', 'cm', 'a4');
+    var render = Promise.resolve();
+    pages.forEach(function (pageHtml, i) {
+      render = render.then(function () {
+        host.innerHTML = pageHtml;
+        var imgs = host.querySelectorAll('img'), waits = [];
+        imgs.forEach(function (img) {
+          if (!img.complete) waits.push(new Promise(function (res) { img.onload = img.onerror = res; }));
+        });
+        return Promise.all(waits).then(function () {
+          return html2canvas(host.firstChild, { scale: 2, backgroundColor: '#ffffff' });
+        }).then(function (canvas) {
+          if (i > 0) pdf.addPage();
+          pdf.addImage(canvas.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, 21, 29.7);
+        });
+      });
+    });
+    return render.then(function () {
+      document.body.removeChild(host);
+      pdf.save(claimIntegratedPdfFileName(month));
+      alert(month + ' 整合 PDF 已下載：共 ' + pages.length + ' 頁（第1頁 Claim 表，之後逐筆收據）。');
+    });
+  }).catch(function (e) {
+    alert('生成整合 PDF 失敗：' + e.message);
+  }).then(function () {
+    if (btn) { btn.disabled = false; btn.textContent = '下載整合 PDF（Claim 表連收據）'; }
+  });
 }
 
 // 報告 PDF：憑證第一頁＋清潔支薪表＋收據逐頁，存 claim 夾（建議12雙份：雲端＋App記錄）
@@ -6072,15 +6257,8 @@ function exportClaimReportPdf(reportId) {
     '<p>提交：' + esc(report.submittedBy || '') + ' ' + esc(String(report.submittedAt || '').slice(0, 10)) +
     '　批准：' + esc(report.approvedBy || '') + ' ' + esc(String(report.approvedAt || '').slice(0, 10)) +
     '（電子批核，唔使簽名）</p></div>');
-  if (hasCleaning) {
-    pages.push('<div style="width:21cm;min-height:29.7cm;padding:2cm;background:#fff;color:#111;font-family:sans-serif">' +
-      '<h1 style="font-size:20pt">Think.Math Group Limited</h1><h2>清潔支薪表（' + esc(report.month) + '）</h2>' +
-      '<table style="width:100%;border-collapse:collapse" border="1" cellspacing="0" cellpadding="6">' +
-      '<tr><th>工作日期</th><th>名稱</th><th>薪金</th></tr>' +
-      '<tr><td>' + esc(report.month) + '-01</td><td>bikiyeung（固定）</td><td>7000</td></tr>' +
-      sats.map(function (d) { return '<tr><td>' + d + '（星期六）</td><td>bikiyeung</td><td>200</td></tr>'; }).join('') +
-      '<tr><td colspan="2"><strong>合共</strong></td><td><strong>' + cleaningFee(report.month) + '</strong></td></tr></table></div>');
-  }
+  if (hasCleaning) pages.push(claimPdfPageWrap(cleaningSheetHtml(report.month,
+    recs.filter(function (r) { return r.receiptFileId === 'cleaning-sheet' || r.category === '清潔'; })[0])));
   var host = document.createElement('div');
   host.style.cssText = 'position:fixed;left:-9999px;top:0';
   document.body.appendChild(host);
