@@ -4938,6 +4938,21 @@ function claimNoDisplay(rec) {
   if (rec.originalNumber != null) return '#' + rec.originalNumber;
   return '—';
 }
+// 收據檔名顯示（2027-01-02 用戶定案）：CLAIM-<編號> <CLAIM人大寫> $<銀碼>
+// 例如 CLAIM-202630 BIKI $2350。實際檔名由後端儲存時改（連副檔名），
+// 前端顯示已儲存嘅 receiptFileName，未改名就顯示預期名。
+function claimReceiptAmountText(amount) {
+  var n = Math.round(Number(amount || 0) * 100) / 100;
+  return n % 1 === 0 ? String(n) : n.toFixed(2);
+}
+function claimReceiptFileNameDisplay(rec) {
+  if (!rec) return '';
+  if (rec.receiptFileName) return String(rec.receiptFileName);
+  if (!rec.claimNo) return '';
+  return 'CLAIM-' + rec.claimNo + ' ' + String(rec.claimant || '').toUpperCase() +
+    ' $' + claimReceiptAmountText(rec.amount);
+}
+var CLAIM_RECEIPT_FOLDER_PATH = 'megathink00 Drive「AI 糧單& APP」> claim > receipts';
 // 每月 Claim 表（獨立列印）：該月全部 claim 人，編號／日期／claim人／類別／
 // 用途／商戶／銀碼／狀態＋總額＋每位小計；duplicate-excluded 唔入表唔入總額。
 function claimMonthRecords(records, month) {
@@ -5006,7 +5021,7 @@ function filterClaimRecords(records, opts) {
     return q ? true : r.month === opts.selectedMonth;
   });
   if (q) base = base.filter(function (r) {
-    return (claimNoDisplay(r) + r.claimant + r.description + r.merchant + r.date + r.amount + r.category).toLowerCase().indexOf(q) !== -1;
+    return (claimNoDisplay(r) + r.claimant + r.description + r.merchant + r.date + r.amount + r.category + claimReceiptFileNameDisplay(r)).toLowerCase().indexOf(q) !== -1;
   });
   return base.sort(function (a, b) { return String(b.date || '').localeCompare(String(a.date || '')); });
 }
@@ -5564,7 +5579,10 @@ function renderClaimsBody(res) {
     '<input type="month" id="cl-print-month" value="' + esc(month) + '" class="px-2 py-1.5 border rounded-lg text-sm" aria-label="列印月份">' +
     '<button type="button" id="cl-print-month-btn" class="px-3 py-1.5 bg-slate-800 text-white text-xs rounded-lg">列印該月 Claim 表（可另存 PDF）</button>' +
     '<span class="text-sm font-medium">共 ' + shown.length + ' 筆　總額 ' + money2(shownTotal) + '</span>' +
-    (claimsState.isHR ? '<button type="button" id="cl-batch-delete" class="px-3 py-1.5 bg-rose-100 text-rose-700 text-xs rounded-lg">批量刪除所選草稿</button>' : '') + '</div>' +
+    (claimsState.isHR ? '<button type="button" id="cl-batch-delete" class="px-3 py-1.5 bg-rose-100 text-rose-700 text-xs rounded-lg">批量刪除所選草稿</button>' : '') +
+    (claimsState.isHR ? '<button type="button" id="cl-rename-receipts" class="px-3 py-1.5 bg-amber-100 text-amber-800 text-xs rounded-lg">整理收據檔名</button>' : '') + '</div>' +
+    '<p class="text-xs text-slate-500 mt-2">收據附件存喺 ' + esc(CLAIM_RECEIPT_FOLDER_PATH) +
+    '，檔名格式 CLAIM-編號 CLAIM人 $銀碼（例如 CLAIM-202630 BIKI $2350.jpg），儲存記錄時自動改名。</p>' +
     '<div class="overflow-x-auto mt-3"><table class="w-full text-left text-xs"><thead><tr class="bg-slate-50 text-slate-600">' +
     '<th class="py-2 px-2"></th><th class="py-2 px-2">編號</th><th class="py-2 px-2">日期</th><th class="py-2 px-2">Claim人</th><th class="py-2 px-2">類別</th><th class="py-2 px-2">用途</th>' +
     '<th class="py-2 px-2">商戶</th><th class="py-2 px-2 text-right">銀碼</th><th class="py-2 px-2">狀態</th><th class="py-2 px-2">收據</th><th class="py-2 px-2">操作</th></tr></thead><tbody>' +
@@ -5576,10 +5594,13 @@ function renderClaimsBody(res) {
         ? '<button type="button" class="px-2 py-1 bg-indigo-100 text-indigo-800 rounded" data-claim-edit="' + esc(r.id) + '">修改</button> ' +
           '<button type="button" class="px-2 py-1 bg-rose-100 text-rose-700 rounded" data-claim-delete="' + esc(r.id) + '">刪除</button>'
         : '<span class="text-slate-400">已鎖定</span>';
+      var receiptName = claimReceiptFileNameDisplay(r);
       var receiptBtn = r.receiptFileId === 'cleaning-sheet'
         ? '<span class="text-slate-500">清潔支薪表</span>'
         : r.receiptFileId
-          ? '<button type="button" class="px-2 py-1 bg-slate-100 rounded" data-claim-receipt="' + esc(r.id) + '">收據</button>'
+          ? '<button type="button" class="px-2 py-1 bg-slate-100 rounded text-left" data-claim-receipt="' + esc(r.id) +
+            '" title="收據：' + esc(receiptName || '收據') + '（' + esc(CLAIM_RECEIPT_FOLDER_PATH) + '）">' +
+            esc(receiptName || '收據') + '</button>'
           : '<span class="text-slate-400">冇收據</span>';
       return '<tr class="border-b' + big + '"><td class="py-1.5 px-2">' +
         (editable ? '<input type="checkbox" data-claim-check="' + esc(r.id) + '">' : '') + '</td>' +
@@ -5808,6 +5829,8 @@ function bindClaimsEvents(month) {
     api('claims', { op: 'saveRecord', record: rec }).then(function (res) {
       var savedNo = res && res.record ? claimNoDisplay(res.record) : '—';
       claimsState.flash = '✅ 已儲存（編號 ' + savedNo + '）：' + rec.date + ' ' + rec.claimant + ' ' + rec.category + ' $' + rec.amount +
+        (res && res.receiptFileName ? '。收據檔名：' + res.receiptFileName + '（' + CLAIM_RECEIPT_FOLDER_PATH + '）' : '') +
+        (res && res.receiptRenameWarning ? '。⚠️ ' + res.receiptRenameWarning : '') +
         (problems.length ? '（注意：' + problems.join('；') + '）' : '') +
         (rec.date.slice(0, 7) !== month ? '。呢筆係' + rec.date.slice(0, 7) + '，記錄表已跳去嗰個月俾你睇。' : '');
       if (rec.date.slice(0, 7) !== month) {
@@ -5980,6 +6003,7 @@ function bindClaimsEvents(month) {
       api('claims', { op: 'getReceiptLink', recordId: b.getAttribute('data-claim-receipt') }).then(function (res) {
         if (!res.url) { alert('呢筆冇收據。'); return; }
         showModal('<h3 class="text-base font-bold">收據：' + esc(res.fileName || '') + '</h3>' +
+          '<p class="text-xs text-slate-500 mt-1">位置：' + esc(CLAIM_RECEIPT_FOLDER_PATH) + '</p>' +
           (res.previewUrl ? '<iframe src="' + esc(res.previewUrl) + '" class="w-full mt-3" style="height:65vh" title="收據預覽"></iframe>' : '') +
           '<div class="flex gap-2 mt-3"><a href="' + esc(res.url) + '" target="_blank" rel="noopener" class="px-4 py-2 bg-indigo-600 text-white text-sm rounded-xl">開新頁睇收據</a>' +
           '<button type="button" id="cl-modal-close" class="px-4 py-2 bg-slate-100 text-sm rounded-xl">關閉</button></div>');
@@ -5999,6 +6023,19 @@ function bindClaimsEvents(month) {
       if (ids.indexOf(claimsState.editingId) !== -1) claimsState.editingId = null;
       renderClaims();
     }).catch(function (e) { alert('批量刪除失敗：' + e.message); });
+  });
+  var renameReceiptsBtn = $('cl-rename-receipts');
+  if (renameReceiptsBtn) renameReceiptsBtn.addEventListener('click', function () {
+    if (!confirm('將現有收據附件全部改名做 CLAIM-編號 CLAIM人 $銀碼（例如 CLAIM-202630 BIKI $2350.jpg）？\n位置：' + CLAIM_RECEIPT_FOLDER_PATH)) return;
+    renameReceiptsBtn.disabled = true;
+    api('claims', { op: 'renameReceipts' }).then(function (res) {
+      var lines = ['改名完成：改咗 ' + (res.renamedCount || 0) + ' 份，本身已啱名 ' +
+        (res.alreadyCount || 0) + ' 份，冇收據/未有編號跳過 ' + (res.skippedCount || 0) + ' 筆。'];
+      (res.renamed || []).forEach(function (x) { lines.push(x.oldName + ' → ' + x.fileName); });
+      (res.errors || []).forEach(function (x) { lines.push('編號' + x.claimNo + ' 改名失敗：' + x.error); });
+      alert(lines.join('\n'));
+      renderClaims();
+    }).catch(function (e) { renameReceiptsBtn.disabled = false; alert('整理收據檔名失敗：' + e.message); });
   });
   var annualYearSel = $('cl-annual-year');
   if (annualYearSel) annualYearSel.addEventListener('change', function () {
