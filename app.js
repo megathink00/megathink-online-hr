@@ -4930,8 +4930,8 @@ function cleaningFeeLabel(month) {
     cleaningFee(month).toLocaleString('en-US') + '）';
 }
 // Claim 編號顯示：新編號（稅務年度序號，例如 202631）優先；未補號嘅舊記錄
-// 顯示原編號 #351 等；兩樣都冇顯示 —。編號由後端派（錨點冬至飯 202631
-// 倒數補號、之後 202632 起、刪除唔重用），前端唔自己計號。
+// 顯示原編號 #30 等；兩樣都冇顯示 —。編號由後端派（舊表#30之後202631起，
+// 12月清潔202631…冬至202634，之後202635起、刪除唔重用），前端唔自己計號。
 function claimNoDisplay(rec) {
   if (!rec) return '—';
   if (rec.claimNo) return String(rec.claimNo);
@@ -4939,7 +4939,7 @@ function claimNoDisplay(rec) {
   return '—';
 }
 // 收據檔名顯示（2027-01-02 用戶定案）：CLAIM-<編號> <CLAIM人大寫> $<銀碼>
-// 例如 CLAIM-202630 BIKI $2350。實際檔名由後端儲存時改（連副檔名），
+// 例如 CLAIM-202633 BIKI $2350。實際檔名由後端儲存時改（連副檔名），
 // 前端顯示已儲存嘅 receiptFileName，未改名就顯示預期名。
 function claimReceiptAmountText(amount) {
   var n = Math.round(Number(amount || 0) * 100) / 100;
@@ -5651,7 +5651,7 @@ function renderClaimsBody(res) {
     (claimsState.isHR ? '<button type="button" id="cl-batch-delete" class="px-3 py-1.5 bg-rose-100 text-rose-700 text-xs rounded-lg">批量刪除所選草稿</button>' : '') +
     (claimsState.isHR ? '<button type="button" id="cl-rename-receipts" class="px-3 py-1.5 bg-amber-100 text-amber-800 text-xs rounded-lg">整理收據檔名</button>' : '') + '</div>' +
     '<p class="text-xs text-slate-500 mt-2">收據附件存喺 ' + esc(CLAIM_RECEIPT_FOLDER_PATH) +
-    '，檔名格式 CLAIM-編號 CLAIM人 $銀碼（例如 CLAIM-202630 BIKI $2350.jpg），儲存記錄時自動改名。</p>' +
+    '，檔名格式 CLAIM-編號 CLAIM人 $銀碼（例如 CLAIM-202633 BIKI $2350.jpg），儲存記錄時自動改名。</p>' +
     '<div class="overflow-x-auto mt-3"><table class="w-full text-left text-xs"><thead><tr class="bg-slate-50 text-slate-600">' +
     '<th class="py-2 px-2"></th><th class="py-2 px-2">編號</th><th class="py-2 px-2">日期</th><th class="py-2 px-2">Claim人</th><th class="py-2 px-2">類別</th><th class="py-2 px-2">用途</th>' +
     '<th class="py-2 px-2">商戶</th><th class="py-2 px-2 text-right">銀碼</th><th class="py-2 px-2">收據</th><th class="py-2 px-2">操作</th></tr></thead><tbody>' +
@@ -6095,7 +6095,7 @@ function bindClaimsEvents(month) {
   });
   var renameReceiptsBtn = $('cl-rename-receipts');
   if (renameReceiptsBtn) renameReceiptsBtn.addEventListener('click', function () {
-    if (!confirm('將現有收據附件全部改名做 CLAIM-編號 CLAIM人 $銀碼（例如 CLAIM-202630 BIKI $2350.jpg）？\n位置：' + CLAIM_RECEIPT_FOLDER_PATH)) return;
+    if (!confirm('將現有收據附件全部改名做 CLAIM-編號 CLAIM人 $銀碼（例如 CLAIM-202633 BIKI $2350.jpg）？\n位置：' + CLAIM_RECEIPT_FOLDER_PATH)) return;
     renameReceiptsBtn.disabled = true;
     api('claims', { op: 'renameReceipts' }).then(function (res) {
       var lines = ['改名完成：改咗 ' + (res.renamedCount || 0) + ' 份，本身已啱名 ' +
