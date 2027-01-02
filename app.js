@@ -4909,7 +4909,7 @@ function renderSettings() {
 // ============================================================================
 var CLAIMANTS = ['Biki', 'Edward', 'Stephanie', 'Henry'];
 var CLAIM_CATEGORIES = ['清潔', '水電', '廣告', '傢俬設備', '交通', '餐飲', '政府費用', '影印機', '郵費', '雜項'];
-var claimsState = { data: null, canApprove: false, isHR: false, search: '', receiptFileId: null, receiptDataUrl: null, receiptKind: null, ocr: null, editingId: null, recFilterMode: 'selected', recYear: '', recMonth: '' };
+var claimsState = { data: null, canApprove: false, isHR: false, search: '', receiptFileId: null, receiptDataUrl: null, receiptKind: null, ocr: null, editingId: null, recFilterMode: 'selected', recYear: '', recMonth: '', flash: '' };
 
 function cleaningSaturdays(month) {
   var p = String(month || '').split('-'), y = Number(p[0]), m = Number(p[1]), out = [];
@@ -5475,7 +5475,7 @@ function renderClaimsBody(res) {
       '<button type="button" id="cl-edit-cancel" class="px-3 py-2 bg-rose-100 text-rose-700 text-sm rounded-xl" hidden>取消修改</button>' +
       '<button type="button" id="cl-cleaning" class="px-3 py-2 bg-slate-100 text-sm rounded-xl">' + esc(cleaningFeeLabel(month)) + '</button>' +
       '<button type="button" id="cl-rotate" class="px-3 py-2 bg-slate-100 text-sm rounded-xl">旋轉90°重讀</button>' +
-      '<span class="text-xs text-slate-500" id="cl-status"></span></div><div id="cl-ocr-panel" class="mt-2 text-xs"></div>' +
+      '<span class="text-sm font-bold text-emerald-700" id="cl-status">' + esc(claimsState.flash || '') + '</span></div><div id="cl-ocr-panel" class="mt-2 text-xs"></div>' +
       '<div class="flex flex-wrap gap-2 mt-4 items-center border-t pt-3">' +
       '<span class="text-sm font-medium">提交報告俾 Edward：</span>' +
       CLAIMANTS.map(function (c) {
@@ -5743,14 +5743,23 @@ function bindClaimsEvents(month) {
     if (claimsState.ocr && claimsState.ocr.handwrittenConflict && !rec.ocrOriginal.handwrittenConfirmed) {
       status('🔴 手寫/大寫金額衝突未核對，唔儲存得。核對後勾選確認先。'); return;
     }
+    if (!rec.date) { status('🔴 未填日期，唔儲存得。填返日期先。'); alert('未填日期，唔儲存得。'); return; }
+    if (!(rec.amount > 0)) { status('🔴 未填銀碼，唔儲存得。填返銀碼先。'); alert('未填銀碼，唔儲存得。'); return; }
     var problems = claimProblems(rec, claimsState.data.records);
+    status('儲存緊…');
     api('claims', { op: 'saveRecord', record: rec }).then(function () {
-      status(problems.length ? '已儲存，但有問題：' + problems.join('；') : '已儲存。');
+      claimsState.flash = '✅ 已儲存：' + rec.date + ' ' + rec.claimant + ' ' + rec.category + ' $' + rec.amount +
+        (problems.length ? '（注意：' + problems.join('；') + '）' : '') +
+        (rec.date.slice(0, 7) !== month ? '。呢筆係' + rec.date.slice(0, 7) + '，記錄表已跳去嗰個月俾你睇。' : '');
+      if (rec.date.slice(0, 7) !== month) {
+        claimsState.recFilterMode = 'specific';
+        claimsState.recYear = rec.date.slice(0, 4); claimsState.recMonth = rec.date.slice(5, 7);
+      }
       claimsState.receiptFileId = null; claimsState.receiptDataUrl = null; claimsState.receiptKind = null; claimsState.ocr = null;
       claimsState.editingId = null;
       clearDraftLocal();
       renderClaims();
-    }).catch(function (e) { status('儲存失敗：' + e.message); });
+    }).catch(function (e) { status('🔴 儲存失敗：' + e.message + '。你填嘅資料仲喺度，再㩒一次「儲存記錄」。'); alert('儲存失敗：' + e.message); });
   });
   var cleaning = $('cl-cleaning');
   if (cleaning) cleaning.addEventListener('click', function () {
@@ -5760,7 +5769,7 @@ function bindClaimsEvents(month) {
       description: '清潔費(' + month.slice(0, 4) + '年' + Number(month.slice(5, 7)) + '月) Biki固定$7,000＋星期六' +
         sats.join('、') + ' ×$200', merchant: '', amount: cleaningFee(month),
       type: 'claim', receiptFileId: 'cleaning-sheet', status: '草稿', flags: []
-    } }).then(renderClaims).catch(function (e) { status('失敗：' + e.message); });
+    } }).then(function () { claimsState.flash = '✅ 已加入' + month + '清潔費 $' + cleaningFee(month) + '。'; renderClaims(); }).catch(function (e) { status('🔴 失敗：' + e.message); alert('加入清潔費失敗：' + e.message); });
   });
   function doSubmitReport(claimant, confirmDuplicates) {
     return api('claims', { op: 'submitReport', month: month, claimant: claimant,
